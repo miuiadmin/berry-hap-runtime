@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shared-tests:
+    name: Shared Domain & Real FS Tests (JVM)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Generate real mkfs.erofs (raw+lz4hc), Sparse ext4 & update_full_base.zip fixtures
+        run: bash tests/gen-m7-fs-fixtures.sh
+
+      - name: Run :shared:test
+        run: ./gradlew :shared:test --rerun-tasks --console=plain --no-daemon
+
+  hal-and-apk:
+    name: Build Runtime + Guest HALs + Arm64 Debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LLVM clang & lld
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld zip unzip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Ensure Android SDK platform 36 & build-tools 36.0.0
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build bhr + JNI + Guest HALs (M3/M4 loopback tests) + Debug APK
+        run: bash build.sh
+
+      - name: Build open-source demo runtime base
+        run: bash tools/build-demo-base.sh
+
+      - name: Audit packaged APK native libs and guest driver assets
+        run: |
+          ls -lh build/berry-hap-runtime-debug.apk build/bhr-demo-base.zip
+          unzip -l build/berry-hap-runtime-debug.apk | grep -E 'lib/arm64-v8a/libbhr_exec\.so|lib/arm64-v8a/libbhr_native\.so|assets/bhr-drivers/vulkan\.bhr\.so|assets/bhr-drivers/libdisplay_composer_vdi_impl\.z\.so|assets/bhr-overlay/init\.bhr\.cfg'
+          "${ANDROID_HOME}/build-tools/36.0.0/aapt2" dump badging build/berry-hap-runtime-debug.apk | grep -E '^(package|targetSdkVersion|launchable-activity|native-code)'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: berry-hap-runtime-arm64-debug
+          path: |
+            build/berry-hap-runtime-debug.apk
+            build/bhr-demo-base.zip
+          retention-days: 14
+
+  runtime-arm64-kernel:
+    name: Rootless ARM64 Runtime & Binder Tests (Native ARM64 Kernel)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang & lld
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+
+      - name: Run full M1+M4+M7+M8+M9 rootless arm64 Docker integration tests
+        run: bash tests/run-m1-docker.sh
