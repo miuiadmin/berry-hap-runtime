@@ -27,6 +27,9 @@
     <string name="importing_base">Importing runtime base %1$s…</string>
     <string name="import_base_success">Runtime base ready (%1$d files, %2$d musl syscalls patched)</string>
     <string name="import_base_failed">Base import failed: %1$s</string>
+    <string name="host_page_size">Kernel page size</string>
+    <string name="stop_warm_engine">Stop Warm Engine (Free RAM)</string>
+    <string name="engine_stopped">Background runtime stopped</string>
     <string name="open_battery_settings">Lift Battery Limits</string>
     <string name="open_dev_settings">Developer Options (Child Process Limit)</string>
     <string name="action_open">Open App</string>

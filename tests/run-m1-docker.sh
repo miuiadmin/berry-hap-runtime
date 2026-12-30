@@ -65,5 +65,13 @@ docker run --rm --platform linux/arm64 \
     for p in $CPIDS; do wait "$p"; done
     wait "$MSRV_PID"
 
+    echo "=== Test 4: m1_binder_test (64-bit Scatter-Gather BC_TRANSACTION_SG + BINDER_TYPE_PTR + BINDER_TYPE_FDA) ==="
+    su-exec nobody /sandbox/bhr /sandbox/root /bin/m1_binder_test /bin/m1_binder_test sgserver &
+    SG_PID=$!
+    su-exec nobody /sandbox/bhr /sandbox/root /bin/m1_binder_test /bin/m1_binder_test sgclient
+    wait "$SG_PID"
+
+    grep -q "bootevent.boot.completed=true" /sandbox/run/kmsg && echo "[kmsg] host verified /sandbox/run/kmsg captured guest bootevent OK"
+
     echo "=== ALL M1 DOCKER INTEGRATION TESTS PASSED ==="
   '

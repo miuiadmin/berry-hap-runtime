@@ -278,6 +278,16 @@ i64 dev_open(const char* g, int flags) {
     if (streq(g, "/dev/binder"))    return binder_open(0, flags);
     if (streq(g, "/dev/hwbinder"))  return binder_open(1, flags);
     if (streq(g, "/dev/vndbinder")) return binder_open(2, flags);
+    if (streq(g, "/dev/kmsg")) {
+        char kp[300];
+        if (g_root_len + 16 < (int)sizeof(kp)) {
+            memcpy(kp, g_root, (u64)g_root_len);
+            memcpy(kp + g_root_len, "/../run/kmsg", 13);
+            return raw_sc(N_openat, (u64)-100, (u64)kp,
+                          02 | 0100 | 02000 | (flags & 02000000) /* O_RDWR|O_CREAT|O_APPEND */, 0644);
+        }
+        return -ENAMETOOLONG;
+    }
     if (streq(g, "/dev/access_token_id")) return raw_sc(N_memfd_create, (u64)"bhr_token", (u64)ce);
     if (streq(g, "/dev/code_sign"))       return raw_sc(N_memfd_create, (u64)"bhr_codesign", (u64)ce);
     return -ENOENT;

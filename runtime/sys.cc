@@ -199,7 +199,8 @@ extern "C" i64 rt_sys(u64* x) {
             int r = translate_path((i64)x[0], (const char*)x[1], hp, sizeof(hp), gp, sizeof(gp));
             if (r < 0) return r;
             if (streq(gp, "/dev/binder") || streq(gp, "/dev/ashmem") || streq(gp, "/dev/hwbinder") ||
-                streq(gp, "/dev/vndbinder") || streq(gp, "/dev/code_sign") || streq(gp, "/dev/access_token_id")) {
+                streq(gp, "/dev/vndbinder") || streq(gp, "/dev/kmsg") ||
+                streq(gp, "/dev/code_sign") || streq(gp, "/dev/access_token_id")) {
                 return 0;
             }
             return raw_sc(nr, (gp[0] == '/') ? (u64)-100 : x[0], (u64)hp, x[2], x[3]);
@@ -317,6 +318,21 @@ extern "C" i64 rt_sys(u64* x) {
             }
             return 0;
         }
+        case 41 /* pivot_root */:
+        case 51 /* chroot */:
+            // appspawn 孵化应用时会调用 chroot/pivot_root；沙箱内通过 g_proc_mounts 隔离，直接返回成功
+            return 0;
+        case 97 /* unshare */: {
+            // CLONE_NEWNS(0x20000)：复制全局挂载表为进程私有挂载表，使每个鸿蒙应用隔离 bind mount
+            if ((x[0] & 0x20000ul) && arena_attached() && g_proc_mounts.count == 0) {
+                arena_lock(A->gm_lock);
+                g_proc_mounts = A->global_mounts;
+                arena_unlock(A->gm_lock);
+            }
+            return 0;
+        }
+        case 268 /* setns */:
+            return 0;
 
         // ---- 扩展属性（xattr）：把 security.* 映射到 user.bhr.* 规避普通 App 无权写 security.* ----
         case 5 /* setxattr */: case 6 /* lsetxattr */:
@@ -485,6 +501,29 @@ extern "C" i64 rt_sys(u64* x) {
                 return raw_sc(nr, x[0], (u64)&a, (u64)(2 + 7 + sl));
             }
             return raw_sc(nr, x[0], x[1], x[2]);
+        }
+        case N_getsockopt: {
+            i64 r = raw_sc(N_getsockopt, x[0], x[1], x[2], x[3], x[4]);
+            // SOL_SOCKET(1), SO_PEERCRED(17): 将内核返回的真实 Android UID 重写为沙箱内虚拟 UID/GID，
+            // 防止鸿蒙 param_service / hilogd / appspawn 误拒普通 App UID 的对端连接
+            if (r == 0 && x[1] == 1 && x[2] == 17 && x[3] && x[4]) {
+                u32 optlen = *(u32*)x[4];
+                if (optlen >= 12) {
+                    struct UCred { i32 pid; u32 uid; u32 gid; };
+                    auto* cr = (UCred*)x[3];
+                    if (cr->pid > 0) {
+                        TaskEntry* te = task_lookup((u32)cr->pid);
+                        if (te) {
+                            cr->uid = te->uid;
+                            cr->gid = te->gid;
+                        } else if ((u32)cr->pid == current_pid()) {
+                            cr->uid = g_ids.euid;
+                            cr->gid = g_ids.egid;
+                        }
+                    }
+                }
+            }
+            return r;
         }
         default:
             return raw_sc(nr, x[0], x[1], x[2], x[3], x[4], x[5]);

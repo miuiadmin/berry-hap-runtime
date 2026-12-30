@@ -9,21 +9,23 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import com.berry.hapruntime.shared.AppPackageBundle
 import com.berry.hapruntime.shared.FirmwareImporter
-import com.berry.hapruntime.shared.HapMetadata
-import com.berry.hapruntime.shared.HapParser
 import com.berry.hapruntime.shared.HapSigner
 import com.berry.hapruntime.shared.InstalledHapRecord
+import com.berry.hapruntime.shared.NetworkConfigSync
 import com.berry.hapruntime.shared.RuntimeLauncher
 import com.berry.hapruntime.shared.SpaceStore
 import com.berry.hapruntime.shared.VirtualSpace
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 虚拟空间运行时管家：
@@ -95,18 +97,47 @@ object RuntimeManager {
         activeSpaceId = null
     }
 
+    /** 读取空间内 run/kmsg 实时日志并解析启动里程碑进度与 Android 32 子进程强杀告警。 */
+    fun readBootProgress(context: Context, spaceId: String): RuntimeLauncher.BootProgress {
+        val kmsg = File(store(context).spaceDir(spaceId), "run/kmsg")
+        if (!kmsg.isFile) {
+            return RuntimeLauncher.BootProgress(emptySet(), null, emptyMap(), false, null)
+        }
+        val text = runCatching { kmsg.readText() }.getOrDefault("")
+        return RuntimeLauncher.parseBootLog(text)
+    }
+
+    fun hostPageSizeBytes(): Int =
+        runCatching { Os.sysconf(OsConstants._SC_PAGESIZE).toInt() }
+            .getOrDefault(4096)
+            .let { if (it == 16384) 16384 else 4096 }
+
+    /** 将 Android 宿主当前活跃网络的 DNS 服务器同步到空间 `/etc/resolv.conf`，保障 musl 域名解析畅通。 */
+    fun syncHostNetworkConfig(context: Context, spaceId: String) {
+        val rootDir = File(store(context).spaceDir(spaceId), "root")
+        val dnsList = runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java)
+            val lp = cm?.getLinkProperties(cm.activeNetwork)
+            lp?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
+        }.getOrDefault(emptyList())
+        runCatching { NetworkConfigSync.syncResolvAndHosts(rootDir, dnsList) }
+    }
+
     /** 拉起空间内的无头鸿蒙 init（仅当底座就绪且未运行时启动）。 */
     @Synchronized
     fun ensureHeadlessInitStarted(context: Context, spaceId: String): Boolean {
         if (!ensureDaemonStarted(context, spaceId)) return false
         if (!hasRuntimeBase(context, spaceId)) return false
         if (initProc?.isAlive == true && activeSpaceId == spaceId) return true
+        syncHostNetworkConfig(context, spaceId)
         val exe = NativeBridge.runtimeExecutable(context)
         val rootDir = File(store(context).spaceDir(spaceId), "root")
         return try {
             val pb = ProcessBuilder(RuntimeLauncher.initCommand(exe.absolutePath, rootDir.absolutePath))
                 .redirectErrorStream(true)
             pb.environment()["BHR_SPACE_ID"] = spaceId
+            pb.environment()["TZ"] = TimeZone.getDefault().id
+            pb.environment()["LANG"] = "${Locale.getDefault().language}_${Locale.getDefault().country}.UTF-8"
             initProc = pb.start()
             true
         } catch (_: IOException) {
@@ -122,6 +153,7 @@ object RuntimeManager {
         mainAbility: String,
         appLabel: String = bundleName,
     ): Process? {
+        syncHostNetworkConfig(context, spaceId)
         val exe = NativeBridge.runtimeExecutable(context)
         val rootDir = File(store(context).spaceDir(spaceId), "root")
         if (!exe.isFile || !File(rootDir, "system/bin/aa").exists()) return null
@@ -130,6 +162,8 @@ object RuntimeManager {
                 .redirectErrorStream(true)
             pb.environment()["BHR_SPACE_ID"] = spaceId
             pb.environment()["BHR_APP_LABEL"] = appLabel
+            pb.environment()["TZ"] = TimeZone.getDefault().id
+            pb.environment()["LANG"] = "${Locale.getDefault().language}_${Locale.getDefault().country}.UTF-8"
             pb.start()
         } catch (_: IOException) {
             null
@@ -209,7 +243,7 @@ object RuntimeManager {
         }
     }
 
-    /** 从 Android Content URI 导入 .hap：安全解析 -> 未签名包机端签名 -> 缓存桌面图标/名称/启动图。 */
+    /** 从 Android Content URI 导入 .hap / .hsp / .app：安全拆包 -> 未签名模块机端签名 -> 缓存桌面图标/名称/启动图。 */
     fun importHapFromUri(
         context: Context,
         spaceId: String,
@@ -218,30 +252,33 @@ object RuntimeManager {
     ): InstalledHapRecord {
         val st = store(context)
         val stagingDir = File(st.spaceDir(spaceId), "packages").apply { mkdirs() }
-        val tmpRaw = File(stagingDir, "import-${System.currentTimeMillis()}.hap")
+        val origName = queryDisplayName(context, uri)
+        val suffix = when {
+            origName.endsWith(".app", ignoreCase = true) -> ".app"
+            origName.endsWith(".hsp", ignoreCase = true) -> ".hsp"
+            else -> ".hap"
+        }
+        val tmpRaw = File(stagingDir, "import-${System.currentTimeMillis()}$suffix")
         try {
             (context.contentResolver.openInputStream(uri)
                 ?: throw IOException("无法读取所选文件")).use { input ->
                 tmpRaw.outputStream().use { out -> input.copyTo(out, 65536) }
             }
             val lang = Locale.getDefault().language.ifBlank { "zh" }
-            val parsed: HapMetadata = HapParser.parse(tmpRaw, preferredLang = lang)
-
-            val finalHap = File(stagingDir, "${parsed.bundleName}.hap")
-            val finalMeta = if (!parsed.isSigned || forceResign) {
-                val keys = HapSigner.loadOrCreateKeys(File(context.filesDir, "sign-keys"))
-                HapSigner.signHap(tmpRaw, finalHap, keys)
-            } else {
-                tmpRaw.copyTo(finalHap, overwrite = true)
-                parsed
-            }
+            val keysDir = File(context.filesDir, "sign-keys")
+            val prepared = AppPackageBundle.preparePackage(
+                inputFile = tmpRaw,
+                packagesDir = stagingDir,
+                keysDir = keysDir,
+                preferredLang = lang,
+                forceResign = forceResign,
+            )
             // 若底座安全目录已存在，顺便幂等注入本机公钥 CA
             val secDir = File(st.spaceDir(spaceId), "root/system/etc/security")
             if (secDir.isDirectory) {
-                val keys = HapSigner.loadOrCreateKeys(File(context.filesDir, "sign-keys"))
-                HapSigner.ensureTrusted(secDir, keys)
+                HapSigner.ensureTrusted(secDir, HapSigner.loadOrCreateKeys(keysDir))
             }
-            return st.cacheInstalledApp(spaceId, finalMeta)
+            return st.cacheInstalledApp(spaceId, prepared.primaryMeta)
         } finally {
             tmpRaw.delete()
         }
@@ -321,6 +358,7 @@ object RuntimeManager {
     fun uninstallApp(context: Context, spaceId: String, bundleName: String) {
         clearAppData(context, spaceId, bundleName)
         File(store(context).spaceDir(spaceId), "packages/$bundleName.hap").delete()
+        File(store(context).spaceDir(spaceId), "packages/$bundleName").deleteRecursively()
         store(context).removeInstalledApp(spaceId, bundleName)
     }
 }

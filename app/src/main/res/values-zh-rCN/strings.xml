@@ -27,6 +27,9 @@
     <string name="importing_base">正在导入系统底座 %1$s…</string>
     <string name="import_base_success">系统底座已就绪（解包 %1$d 文件，改写 %2$d 处 syscall）</string>
     <string name="import_base_failed">底座导入失败：%1$s</string>
+    <string name="host_page_size">宿主内核页大小</string>
+    <string name="stop_warm_engine">停止后台热驻留引擎（释放内存）</string>
+    <string name="engine_stopped">已停止后台运行时引擎</string>
     <string name="open_battery_settings">解除电池优化限制</string>
     <string name="open_dev_settings">开发者选项（关闭子进程数限制）</string>
     <string name="action_open">打开应用</string>

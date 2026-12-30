@@ -19,12 +19,26 @@ enum {
     BC_REPLY                      = 0x40406301u,
     BC_ENTER_LOOPER               = 0x0000630cu,
     BC_REQUEST_DEATH_NOTIFICATION = 0x4010630eu,
+    BC_TRANSACTION_SG             = 0x40486311u,
+    BC_REPLY_SG                   = 0x40486312u,
     BR_TRANSACTION                = 0x80407202u,
     BR_REPLY                      = 0x80407203u,
     BR_TRANSACTION_COMPLETE       = 0x00007206u,
     BR_NOOP                       = 0x0000720cu,
     BR_DEAD_BINDER                = 0x8008720fu,
     BINDER_TYPE_FD                = 0x66642a85u,
+    BINDER_TYPE_FDA               = 0x66646185u,
+    BINDER_TYPE_PTR               = 0x70742a85u,
+};
+
+struct binder_buffer_object {
+    uint32_t type, flags;
+    uint64_t buffer, length, parent, parent_offset;
+};
+
+struct binder_fd_array_object {
+    uint32_t type, pad;
+    uint64_t num_fds, parent, parent_offset;
 };
 
 struct binder_write_read {
@@ -293,11 +307,127 @@ static int run_multi_client(const char* cid, int rounds) {
     return 0;
 }
 
+static int run_sg_server(void) {
+    int fd = open("/dev/binder", O_RDWR);
+    CHECK(fd >= 0, "sg-server open");
+    CHECK(mmap(NULL, 131072, PROT_READ, MAP_PRIVATE, fd, 0) != MAP_FAILED, "sg-server mmap");
+    CHECK(ioctl(fd, BINDER_SET_CONTEXT_MGR, 0) == 0, "sg-server set mgr");
+    uint32_t enter = BC_ENTER_LOOPER;
+    struct binder_write_read ebwr = { sizeof(enter), 0, (uint64_t)&enter, 0, 0, 0 };
+    CHECK(ioctl(fd, BINDER_WRITE_READ, &ebwr) == 0, "sg-server enter");
+    int rf = open("/tmp_sg_ready", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (rf >= 0) close(rf);
+
+    uint8_t rbuf[512];
+    struct binder_write_read bwr = { 0, 0, 0, sizeof(rbuf), 0, (uint64_t)rbuf };
+    CHECK(ioctl(fd, BINDER_WRITE_READ, &bwr) == 0, "sg-server read");
+    uint64_t p = 0;
+    while (p + 4 <= bwr.read_consumed) {
+        uint32_t cmd = *(uint32_t*)(rbuf + p);
+        p += 4;
+        if (cmd == BR_NOOP || cmd == BR_TRANSACTION_COMPLETE) continue;
+        if (cmd == BR_TRANSACTION) {
+            struct binder_transaction_data tr;
+            memcpy(&tr, rbuf + p, sizeof(tr));
+            p += sizeof(tr);
+            uint64_t* offs = (uint64_t*)tr.offsets_ptr;
+            struct binder_buffer_object* bo = (struct binder_buffer_object*)((uint8_t*)tr.data_ptr + offs[0]);
+            CHECK(bo->type == BINDER_TYPE_PTR && bo->length == 20, "sg-server BINDER_TYPE_PTR");
+            const char* sg_str = (const char*)bo->buffer;
+            int passed_fd = *(int*)((uint8_t*)bo->buffer + 16);
+            CHECK(strncmp(sg_str, "sg-hello-ohos!", 14) == 0, "sg-server scatter-gather payload match");
+            char fbuf[32] = {0};
+            lseek(passed_fd, 0, SEEK_SET);
+            CHECK(read(passed_fd, fbuf, sizeof(fbuf) - 1) == 10 && strcmp(fbuf, "fda-fd-ok!") == 0,
+                  "sg-server BINDER_TYPE_FDA fd read match");
+            close(passed_fd);
+            printf("[binder:sg-server] BC_TRANSACTION_SG ptr='%.*s' + FDA fd='%s' OK\n", 14, sg_str, fbuf);
+
+            const char* rep_txt = "sg-reply-ok";
+            uint8_t wreply[4 + sizeof(struct binder_transaction_data) + 8];
+            *(uint32_t*)wreply = BC_REPLY_SG;
+            struct binder_transaction_data rep = {0};
+            rep.data_size = strlen(rep_txt) + 1;
+            rep.data_ptr = (uint64_t)rep_txt;
+            memcpy(wreply + 4, &rep, sizeof(rep));
+            uint64_t zero = 0;
+            memcpy(wreply + 4 + sizeof(rep), &zero, 8);
+            struct binder_write_read rbwr = { sizeof(wreply), 0, (uint64_t)wreply, 0, 0, 0 };
+            CHECK(ioctl(fd, BINDER_WRITE_READ, &rbwr) == 0, "sg-server BC_REPLY_SG");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int run_sg_client(void) {
+    for (int i = 0; i < 100 && access("/tmp_sg_ready", F_OK) != 0; i++) usleep(20000);
+    CHECK(access("/tmp_sg_ready", F_OK) == 0, "sg-client ready");
+    int fd = open("/dev/binder", O_RDWR);
+    CHECK(fd >= 0, "sg-client open");
+    CHECK(mmap(NULL, 131072, PROT_READ, MAP_PRIVATE, fd, 0) != MAP_FAILED, "sg-client mmap");
+
+    int mfd = (int)syscall(SYS_memfd_create, "sg_fda_test", 0);
+    CHECK(mfd >= 0 && write(mfd, "fda-fd-ok!", 10) == 10, "sg-client memfd");
+
+    struct { char text[16]; int32_t fd_slot; } sg_buf = {0};
+    strcpy(sg_buf.text, "sg-hello-ohos!");
+    sg_buf.fd_slot = mfd;
+
+    struct {
+        struct binder_buffer_object bo;
+        struct binder_fd_array_object fda;
+    } payload = {0};
+    payload.bo.type = BINDER_TYPE_PTR;
+    payload.bo.buffer = (uint64_t)&sg_buf;
+    payload.bo.length = sizeof(sg_buf);
+    payload.fda.type = BINDER_TYPE_FDA;
+    payload.fda.num_fds = 1;
+    payload.fda.parent = 0;
+    payload.fda.parent_offset = 16;
+
+    uint64_t offsets[2] = { 0, sizeof(struct binder_buffer_object) };
+    uint8_t wbuf[4 + sizeof(struct binder_transaction_data) + 8];
+    *(uint32_t*)wbuf = BC_TRANSACTION_SG;
+    struct binder_transaction_data tr = {0};
+    tr.target.handle = 0;
+    tr.code = 0x3001;
+    tr.data_size = sizeof(payload);
+    tr.offsets_size = sizeof(offsets);
+    tr.data_ptr = (uint64_t)&payload;
+    tr.offsets_ptr = (uint64_t)offsets;
+    memcpy(wbuf + 4, &tr, sizeof(tr));
+    uint64_t extra = 64;
+    memcpy(wbuf + 4 + sizeof(tr), &extra, 8);
+
+    uint8_t rbuf[512];
+    struct binder_write_read bwr = { sizeof(wbuf), 0, (uint64_t)wbuf, sizeof(rbuf), 0, (uint64_t)rbuf };
+    CHECK(ioctl(fd, BINDER_WRITE_READ, &bwr) == 0, "sg-client BC_TRANSACTION_SG");
+    close(mfd);
+
+    uint64_t p = 0;
+    while (p + 4 <= bwr.read_consumed) {
+        uint32_t cmd = *(uint32_t*)(rbuf + p);
+        p += 4;
+        if (cmd == BR_NOOP || cmd == BR_TRANSACTION_COMPLETE) continue;
+        if (cmd == BR_REPLY) {
+            struct binder_transaction_data rep;
+            memcpy(&rep, rbuf + p, sizeof(rep));
+            CHECK(strcmp((const char*)rep.data_ptr, "sg-reply-ok") == 0, "sg-client BC_REPLY_SG match");
+            printf("[binder:sg-client] received SG reply '%s' OK\n", (const char*)rep.data_ptr);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && strcmp(argv[1], "server") == 0) return run_server();
     if (argc >= 2 && strcmp(argv[1], "client") == 0) return run_client();
+    if (argc >= 2 && strcmp(argv[1], "sgserver") == 0) return run_sg_server();
+    if (argc >= 2 && strcmp(argv[1], "sgclient") == 0) return run_sg_client();
     if (argc >= 3 && strcmp(argv[1], "mserver") == 0) return run_multi_server(atoi(argv[2]));
     if (argc >= 4 && strcmp(argv[1], "mclient") == 0) return run_multi_client(argv[2], atoi(argv[3]));
-    fprintf(stderr, "usage: %s server|client|mserver <n>|mclient <id> <rounds>\n", argv[0]);
+    fprintf(stderr, "usage: %s server|client|sgserver|sgclient|mserver <n>|mclient <id> <rounds>\n", argv[0]);
     return 2;
 }

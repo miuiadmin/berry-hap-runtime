@@ -26,6 +26,8 @@ enum : u32 {
     BC_REQUEST_DEATH_NOTIFICATION = 0x4010630eu,
     BC_CLEAR_DEATH_NOTIFICATION  = 0x4010630fu,
     BC_DEAD_BINDER_DONE          = 0x40086310u,
+    BC_TRANSACTION_SG            = 0x40486311u,
+    BC_REPLY_SG                  = 0x40486312u,
 
     BR_ERROR                     = 0x80047200u,
     BR_OK                        = 0x00007201u,
@@ -49,6 +51,25 @@ enum : u32 {
     BINDER_TYPE_HANDLE           = 0x73682a85u,
     BINDER_TYPE_WEAK_HANDLE      = 0x77682a85u,
     BINDER_TYPE_FD               = 0x66642a85u,
+    BINDER_TYPE_FDA              = 0x66646185u,
+    BINDER_TYPE_PTR              = 0x70742a85u,
+};
+
+struct BinderBufferObject {
+    u32 type;
+    u32 flags;
+    u64 buffer;
+    u64 length;
+    u64 parent;
+    u64 parent_offset;
+};
+
+struct BinderFdArrayObject {
+    u32 type;
+    u32 pad;
+    u64 num_fds;
+    u64 parent;
+    u64 parent_offset;
 };
 
 struct BinderWriteRead {
@@ -458,13 +479,19 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                 break;
             }
             case BC_TRANSACTION:
-            case BC_REPLY: {
-                if (wpos + sizeof(BinderTransactionData) > bwr->write_size) return -EINVAL;
+            case BC_REPLY:
+            case BC_TRANSACTION_SG:
+            case BC_REPLY_SG: {
+                bool is_sg = (cmd == BC_TRANSACTION_SG || cmd == BC_REPLY_SG);
+                u64 rec_sz = sizeof(BinderTransactionData) + (is_sg ? 8ul : 0ul);
+                if (wpos + rec_sz > bwr->write_size) return -EINVAL;
                 BinderTransactionData tr;
                 memcpy(&tr, (const u8*)bwr->write_buffer + wpos, sizeof(tr));
-                wpos += sizeof(tr);
+                u64 extra_buffers_size = 0;
+                if (is_sg) memcpy(&extra_buffers_size, (const u8*)bwr->write_buffer + wpos + sizeof(tr), 8);
+                wpos += rec_sz;
 
-                bool is_reply = (cmd == BC_REPLY);
+                bool is_reply = (cmd == BC_REPLY || cmd == BC_REPLY_SG);
                 bool oneway = !is_reply && ((tr.flags & TF_ONE_WAY) != 0);
 
                 arena_lock(A->lock);
@@ -496,7 +523,8 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                     break;
                 }
 
-                u64 total = ((tr.data_size + 7) & ~7ul) + tr.offsets_size;
+                u64 base_sz = ((tr.data_size + 7) & ~7ul) + ((tr.offsets_size + 7) & ~7ul);
+                u64 total = base_sz + ((extra_buffers_size + 7) & ~7ul);
                 if (total > B_PROC_BUF_SIZE / 2) {
                     arena_unlock(A->lock);
                     return -ENOMEM;
@@ -510,6 +538,7 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                 if (tr.data_size) memcpy(dptr, (const void*)tr.data_ptr, tr.data_size);
                 u64 o_off = (tr.data_size + 7) & ~7ul;
                 if (tr.offsets_size) memcpy(dptr + o_off, (const void*)tr.offsets_ptr, tr.offsets_size);
+                u64 sg_cursor = base_sz;
 
                 int fds_to_send[B_MAX_FDS];
                 u32 nfds = 0;
@@ -517,16 +546,20 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                 u64* offs = (u64*)(dptr + o_off);
                 for (u32 k = 0; k < nobj; k++) {
                     u64 obj_off = offs[k];
-                    if (obj_off + sizeof(FlatBinderObject) > tr.data_size) continue;
-                    auto* fo = (FlatBinderObject*)(dptr + obj_off);
-                    if (fo->type == BINDER_TYPE_BINDER || fo->type == BINDER_TYPE_WEAK_BINDER) {
+                    if (obj_off + 8 > tr.data_size) continue;
+                    u32 otype = *(u32*)(dptr + obj_off);
+                    if ((otype == BINDER_TYPE_BINDER || otype == BINDER_TYPE_WEAK_BINDER) &&
+                        obj_off + sizeof(FlatBinderObject) <= tr.data_size) {
+                        auto* fo = (FlatBinderObject*)(dptr + obj_off);
                         u32 nidx = alloc_node(self, fo->binder, fo->cookie);
                         if (nidx < B_MAX_NODES) {
                             fo->type = (fo->type == BINDER_TYPE_BINDER) ? BINDER_TYPE_HANDLE : BINDER_TYPE_WEAK_HANDLE;
                             fo->handle = get_or_create_ref(dst_proc, nidx);
                             fo->cookie = 0;
                         }
-                    } else if (fo->type == BINDER_TYPE_HANDLE || fo->type == BINDER_TYPE_WEAK_HANDLE) {
+                    } else if ((otype == BINDER_TYPE_HANDLE || otype == BINDER_TYPE_WEAK_HANDLE) &&
+                               obj_off + sizeof(FlatBinderObject) <= tr.data_size) {
+                        auto* fo = (FlatBinderObject*)(dptr + obj_off);
                         u32 nidx = resolve_handle_to_node(self, me.domain, fo->handle);
                         if (nidx < B_MAX_NODES) {
                             if (A->nodes[nidx].owner_proc == dst_proc) {
@@ -537,8 +570,42 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                                 fo->handle = get_or_create_ref(dst_proc, nidx);
                             }
                         }
-                    } else if (fo->type == BINDER_TYPE_FD && nfds < B_MAX_FDS) {
-                        fds_to_send[nfds++] = (int)fo->handle;
+                    } else if (otype == BINDER_TYPE_FD && obj_off + sizeof(FlatBinderObject) <= tr.data_size) {
+                        auto* fo = (FlatBinderObject*)(dptr + obj_off);
+                        if (nfds < B_MAX_FDS) fds_to_send[nfds++] = (int)fo->handle;
+                    } else if (otype == BINDER_TYPE_PTR && obj_off + sizeof(BinderBufferObject) <= tr.data_size) {
+                        auto* bo = (BinderBufferObject*)(dptr + obj_off);
+                        u64 blen = bo->length;
+                        if (blen > 0 && sg_cursor + blen <= total && bo->buffer) {
+                            u8* sg_dst = dptr + sg_cursor;
+                            memcpy(sg_dst, (const void*)bo->buffer, blen);
+                            bo->buffer = (u64)sg_dst;
+                            // 若标记了 BINDER_BUFFER_FLAG_HAS_PARENT(1)，回写父缓冲内指针
+                            if ((bo->flags & 1u) && bo->parent < k) {
+                                u64 p_off = offs[bo->parent];
+                                if (p_off + sizeof(BinderBufferObject) <= tr.data_size) {
+                                    auto* pbo = (BinderBufferObject*)(dptr + p_off);
+                                    if (pbo->buffer && bo->parent_offset + 8 <= pbo->length) {
+                                        *(u64*)(pbo->buffer + bo->parent_offset) = (u64)sg_dst;
+                                    }
+                                }
+                            }
+                            sg_cursor += (blen + 7) & ~7ul;
+                        }
+                    } else if (otype == BINDER_TYPE_FDA && obj_off + sizeof(BinderFdArrayObject) <= tr.data_size) {
+                        auto* fda = (BinderFdArrayObject*)(dptr + obj_off);
+                        if (fda->parent < k && fda->num_fds > 0) {
+                            u64 p_off = offs[fda->parent];
+                            if (p_off + sizeof(BinderBufferObject) <= tr.data_size) {
+                                auto* pbo = (BinderBufferObject*)(dptr + p_off);
+                                if (pbo->buffer && fda->parent_offset + fda->num_fds * 4 <= pbo->length) {
+                                    auto* fd_arr = (i32*)(pbo->buffer + fda->parent_offset);
+                                    for (u64 fi = 0; fi < fda->num_fds && nfds < B_MAX_FDS; fi++) {
+                                        fds_to_send[nfds++] = fd_arr[fi];
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -651,9 +718,23 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                 u64* offs = (u64*)(dptr + o_off);
                 u32 fi = 0;
                 for (u32 k = 0; k < nobj && fi < got; k++) {
-                    if (offs[k] + sizeof(FlatBinderObject) > tx.data_size) continue;
-                    auto* fo = (FlatBinderObject*)(dptr + offs[k]);
-                    if (fo->type == BINDER_TYPE_FD) fo->handle = (u32)rfds[fi++];
+                    if (offs[k] + 8 > tx.data_size) continue;
+                    u32 otype = *(u32*)(dptr + offs[k]);
+                    if (otype == BINDER_TYPE_FD && offs[k] + sizeof(FlatBinderObject) <= tx.data_size) {
+                        auto* fo = (FlatBinderObject*)(dptr + offs[k]);
+                        fo->handle = (u32)rfds[fi++];
+                    } else if (otype == BINDER_TYPE_FDA && offs[k] + sizeof(BinderFdArrayObject) <= tx.data_size) {
+                        auto* fda = (BinderFdArrayObject*)(dptr + offs[k]);
+                        if (fda->parent < k && offs[fda->parent] + sizeof(BinderBufferObject) <= tx.data_size) {
+                            auto* pbo = (BinderBufferObject*)(dptr + offs[fda->parent]);
+                            if (pbo->buffer && fda->parent_offset + fda->num_fds * 4 <= pbo->length) {
+                                auto* fd_arr = (i32*)(pbo->buffer + fda->parent_offset);
+                                for (u64 j = 0; j < fda->num_fds && fi < got; j++) {
+                                    fd_arr[j] = rfds[fi++];
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

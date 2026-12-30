@@ -9,7 +9,9 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -104,7 +106,28 @@ int main(int argc, char** argv) {
     CHECK(ioctl(ifd, 0x80184576 /* EVIOCGABS(ABS_MT_POSITION_Y=0x36) */, abs_y) > 0 && abs_y[2] == 2399,
           "EVIOCGABS Y max == 2399");
     close(ifd);
-    printf("[m1_guest] /dev/ashmem, /sys/fs/selinux & /dev/input/event0 EVIOCG* OK\n");
+
+    // 4c. 虚拟 /dev/kmsg 与 appspawn 的 unshare(CLONE_NEWNS)/chroot("/") 沙箱化验证
+    int kfd = open("/dev/kmsg", O_RDWR);
+    CHECK(kfd >= 0, "open /dev/kmsg");
+    const char* kline = "[init] bootevent.boot.completed=true\n";
+    CHECK(write(kfd, kline, strlen(kline)) == (ssize_t)strlen(kline), "write /dev/kmsg");
+    close(kfd);
+    CHECK(syscall(97 /* SYS_unshare */, 0x20000 /* CLONE_NEWNS */) == 0, "virtual unshare(CLONE_NEWNS)");
+    CHECK(chroot("/") == 0, "virtual chroot('/')");
+
+    // 4d. AF_UNIX SO_PEERCRED 虚拟凭据重写验证（即使内核真实 UID=65534，服务端也必须看到虚拟 uid=1000）
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair AF_UNIX");
+    CHECK(setuid(1000) == 0 && setgid(1000) == 0, "virtual setuid/setgid 1000");
+    struct ucred cred = {0, 99999, 99999};
+    socklen_t clen = sizeof(cred);
+    CHECK(getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0, "getsockopt SO_PEERCRED");
+    CHECK(cred.uid == 1000 && cred.gid == 1000, "SO_PEERCRED virtual uid/gid == 1000");
+    CHECK(setuid(0) == 0 && setgid(0) == 0, "restore uid/gid 0");
+    close(sv[0]);
+    close(sv[1]);
+    printf("[m1_guest] /dev/ashmem, /sys/fs/selinux, /dev/input/event0, /dev/kmsg, appspawn & SO_PEERCRED OK\n");
 
     // 5. execve 重入验证
     pid_t pid = fork();

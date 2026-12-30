@@ -109,6 +109,7 @@ class SpaceHomeActivity : ComponentActivity() {
                     daemonWarm = RuntimeManager.isDaemonAlive(currentSpaceId),
                     gpuBackend = remember { if (NativeBridge.loaded) NativeBridge.nativeProbeGpuBackend() else "unavailable" },
                     protocolAbi = remember { if (NativeBridge.loaded) NativeBridge.nativeProtocolVersion() else 0 },
+                    hostPageSize = remember { RuntimeManager.hostPageSizeBytes() },
                     runtimeExecPresent = remember { NativeBridge.runtimeExecutable(this).isFile },
                     hasRuntimeBase = RuntimeManager.hasRuntimeBase(this, currentSpaceId),
                     onSelectSpace = { sid ->
@@ -148,6 +149,12 @@ class SpaceHomeActivity : ComponentActivity() {
                     },
                     onImportRuntimeBase = {
                         pickBaseLauncher.launch(arrayOf("*/*"))
+                    },
+                    onStopWarmEngine = {
+                        RuntimeManager.stopDaemon()
+                        if (NativeBridge.loaded) NativeBridge.nativeStopDisplayHost()
+                        refreshSpaceState()
+                        Toast.makeText(this, getString(R.string.engine_stopped), Toast.LENGTH_SHORT).show()
                     },
                 )
             }
@@ -251,6 +258,7 @@ private fun VirtualSpaceDesktop(
     daemonWarm: Boolean,
     gpuBackend: String,
     protocolAbi: Int,
+    hostPageSize: Int,
     runtimeExecPresent: Boolean,
     hasRuntimeBase: Boolean,
     onSelectSpace: (String) -> Unit,
@@ -263,6 +271,7 @@ private fun VirtualSpaceDesktop(
     onOpenBatterySettings: () -> Unit,
     onOpenDevSettings: () -> Unit,
     onImportRuntimeBase: () -> Unit,
+    onStopWarmEngine: () -> Unit,
 ) {
     val currentSpace = spaces.firstOrNull { it.id == currentSpaceId }
     var showSpaceDialog by remember { mutableStateOf(false) }
@@ -637,6 +646,7 @@ private fun VirtualSpaceDesktop(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Text("${stringResource(R.string.protocol_abi)}: v$protocolAbi", style = MaterialTheme.typography.bodySmall)
+                    Text("${stringResource(R.string.host_page_size)}: ${hostPageSize / 1024} KB", style = MaterialTheme.typography.bodySmall)
                     Text(
                         "${stringResource(R.string.runtime_base_status)}: " +
                             if (hasRuntimeBase) stringResource(R.string.runtime_base_ready)
@@ -649,6 +659,13 @@ private fun VirtualSpaceDesktop(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.import_runtime_base)) }
+                    if (daemonWarm) {
+                        OutlinedButton(
+                            onClick = { showSettingsDialog = false; onStopWarmEngine() },
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(stringResource(R.string.stop_warm_engine)) }
+                    }
                     OutlinedButton(
                         onClick = onOpenBatterySettings,
                         shape = RoundedCornerShape(20.dp),

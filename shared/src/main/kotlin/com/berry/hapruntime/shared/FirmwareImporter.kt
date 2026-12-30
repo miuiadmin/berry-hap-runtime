@@ -74,7 +74,10 @@ object FirmwareImporter {
     }
 
     /**
-     * 从 ZIP 形式的 OpenHarmony / 精简 rootfs 包导入底座到目标虚拟空间，并完成 overlay + musl 改写 + CA 注入。
+     * 智能导入任意 ZIP 底座包：
+     * - 若包内含 `update.bin`（华为 HarmonyOS `update_full_base.zip`），自动按 TLV-5 分区表逐个以 EROFS/Sparse-ext4 展开；
+     * - 否则按 OpenHarmony / 精简 rootfs ZIP 直接解包；
+     * 完成后统一执行 overlay 铺设、动态 4 KB/16 KB `MuslPatcher` 改写与本地 CA 注入。
      */
     fun importRootfsZip(
         store: SpaceStore,
@@ -87,6 +90,12 @@ object FirmwareImporter {
         keysDir: File? = null,
         onProgress: (Float) -> Unit = {},
     ): ImportSummary {
+        val hasUpdateBin = ZipReader(zipFile).use { it.find("update.bin") != null }
+        if (hasUpdateBin) {
+            return importUpdateZip(
+                store, spaceId, zipFile, overlayFiles, rtEntryAddr, interceptedCalls, hostPageSize, keysDir, onProgress,
+            )
+        }
         val spaceDir = store.spaceDir(spaceId)
         val rootDir = File(spaceDir, "root").apply { mkdirs() }
         var extracted = 0
@@ -127,6 +136,76 @@ object FirmwareImporter {
             interceptedCalls = interceptedCalls,
             hostPageSize = hostPageSize,
             keysDir = keysDir,
+        )
+        onProgress(1f)
+        return ImportSummary(extracted, skipped, patchedSites, hostPageSize, detectKind(rootDir))
+    }
+
+    /**
+     * 解包华为 HarmonyOS `update_full_base.zip`（含 `update.bin`）到虚拟空间：
+     * 若 `update.bin` 为 STORED 存储，直接零拷贝 seek 解包 EROFS/Sparse-ext4 分区，不产生二次落盘。
+     */
+    fun importUpdateZip(
+        store: SpaceStore,
+        spaceId: String,
+        updateZip: File,
+        overlayFiles: Map<String, ByteArray>,
+        rtEntryAddr: Long,
+        interceptedCalls: Set<Int>,
+        hostPageSize: Int = 4096,
+        keysDir: File? = null,
+        onProgress: (Float) -> Unit = {},
+    ): ImportSummary {
+        val rootDir = File(store.spaceDir(spaceId), "root").apply { mkdirs() }
+        var extracted = 0
+        var skipped = 0
+        var tempBin: File? = null
+        try {
+            val (binFile, binBase, binLen) = ZipReader(updateZip).use { zip ->
+                val entry = zip.find("update.bin") ?: throw IOException("ZIP 中缺少 update.bin")
+                if (entry.method == ZipReader.METHOD_STORED) {
+                    Triple(updateZip, entry.dataOffset, entry.uncompressedSize)
+                } else {
+                    val tmp = File(store.spaceDir(spaceId), "update.bin.tmp")
+                    tempBin = tmp
+                    tmp.outputStream().use { out -> zip.streamEntry(entry) { c, n -> out.write(c, 0, n) } }
+                    Triple(tmp, 0L, tmp.length())
+                }
+            }
+
+            java.io.RandomAccessFile(binFile, "r").use { raf ->
+                val hdrLen = minOf(65536L, binLen).toInt()
+                val hdr = ByteArray(hdrLen)
+                raf.seek(binBase)
+                raf.readFully(hdr)
+                val partitions = parseUpdateBinPartitions(hdr, binLen)
+                    .filter { it.name in WANTED_PARTITIONS }
+                if (partitions.isEmpty()) throw IOException("update.bin 中未找到目标系统分区")
+
+                partitions.forEachIndexed { idx, part ->
+                    val partOff = binBase + part.offset
+                    val dest = File(rootDir, part.name).apply { mkdirs() }
+                    when {
+                        ErofsExtractor.isErofs(raf, partOff) -> {
+                            val st = ErofsExtractor.extract(raf, partOff, part.size, dest, relPrefix = part.name)
+                            extracted += st.extractedFiles
+                            skipped += st.skippedFiles
+                        }
+                        Ext4Extractor.isExt4OrSparse(raf, partOff) -> {
+                            val st = Ext4Extractor.extract(raf, partOff, dest, relPrefix = part.name)
+                            extracted += st.extractedFiles
+                            skipped += st.skippedFiles
+                        }
+                    }
+                    onProgress(((idx + 1).toFloat() / partitions.size) * 0.85f)
+                }
+            }
+        } finally {
+            tempBin?.delete()
+        }
+
+        val patchedSites = finalizeImportedRoot(
+            store, spaceId, overlayFiles, rtEntryAddr, interceptedCalls, hostPageSize, keysDir,
         )
         onProgress(1f)
         return ImportSummary(extracted, skipped, patchedSites, hostPageSize, detectKind(rootDir))

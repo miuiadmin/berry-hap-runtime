@@ -1,7 +1,9 @@
 package com.berry.hapruntime
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -28,7 +30,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +60,11 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var mainAbility: String = "EntryAbility"
     private var firstFrameReady by mutableStateOf(false)
     private var baseMissing by mutableStateOf(false)
+    private var bootPercent by mutableStateOf(5)
+    private var bootStatusLine by mutableStateOf<String?>(null)
+    private var bootFatalReason by mutableStateOf<String?>(null)
     private var vsyncActive = false
+    private var frameTick = 0
     private var abilityProc: Process? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -179,6 +187,54 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color(0xFF18151F),
                                 )
+                                if (!baseMissing && bootFatalReason == null) {
+                                    Spacer(Modifier.height(14.dp))
+                                    LinearProgressIndicator(
+                                        progress = { (bootPercent / 100f).coerceIn(0.05f, 1f) },
+                                        modifier = Modifier.fillMaxWidth(0.55f),
+                                    )
+                                    bootStatusLine?.let { line ->
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF5A5366),
+                                        )
+                                    }
+                                }
+                                bootFatalReason?.let { fatal ->
+                                    Spacer(Modifier.height(20.dp))
+                                    Card(
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(18.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Text(
+                                                text = fatal,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                textAlign = TextAlign.Center,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                            )
+                                            Spacer(Modifier.height(12.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                                                },
+                                                shape = RoundedCornerShape(20.dp),
+                                            ) {
+                                                Text(stringResource(R.string.open_dev_settings))
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            Button(onClick = { finish() }, shape = RoundedCornerShape(20.dp)) {
+                                                Text(stringResource(R.string.back_to_space))
+                                            }
+                                        }
+                                    }
+                                }
                                 if (baseMissing) {
                                     Spacer(Modifier.height(24.dp))
                                     Card(
@@ -237,6 +293,13 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
             NativeBridge.nativeSendVsync(frameTimeNanos)
             if (!firstFrameReady && NativeBridge.nativePresentedFrames() > 0L) {
                 firstFrameReady = true
+            }
+            // 启动阶段每 30 帧（约 0.5 秒）轮询一次 kmsg 启动里程碑与 Phantom Process 强杀检测
+            if (!firstFrameReady && !baseMissing && (++frameTick % 30 == 0)) {
+                val p = RuntimeManager.readBootProgress(this, spaceId)
+                bootPercent = p.percent
+                bootStatusLine = p.lastService?.let { "$it · ${p.percent}%" }
+                if (p.fatalReason != null) bootFatalReason = p.fatalReason
             }
             // 目标鸿蒙应用退出、焦点回落到隐藏的 sceneboard 桌面层时，自动关窗回到虚拟空间桌面
             if (firstFrameReady && !NativeBridge.nativeIsAppForeground()) {
