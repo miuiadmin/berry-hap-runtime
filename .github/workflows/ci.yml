@@ -98,3 +98,6 @@ jobs:
 
       - name: Run full M1+M4+M7+M8+M9 rootless arm64 Docker integration tests
         run: bash tests/run-m1-docker.sh
+
+      - name: Run M10 real Mesa Lavapipe Vulkan 1.3 rendering through vulkan.bhr.so inside bhr
+        run: bash tests/run-m10-vulkan-docker.sh
