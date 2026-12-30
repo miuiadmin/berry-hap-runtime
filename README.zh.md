@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/miuiadmin/berry-hap-runtime/actions/workflows/ci.yml"><img src="https://github.com/miuiadmin/berry-hap-runtime/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
+<p align="center">
   面向 arm64 Android 手机的鸿蒙应用虚拟空间：装一个普通 APK，在桌面里安装并点开鸿蒙 <code>.hap</code> 应用，无需 root，也不使用虚拟机。
 </p>
 

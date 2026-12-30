@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/miuiadmin/berry-hap-runtime/actions/workflows/ci.yml"><img src="https://github.com/miuiadmin/berry-hap-runtime/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
+<p align="center">
   A virtual space app for arm64 Android phones that installs and launches HarmonyOS <code>.hap</code> apps directly, without root or a virtual machine.
 </p>
 
