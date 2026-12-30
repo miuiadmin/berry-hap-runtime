@@ -224,6 +224,7 @@ class SpaceHomeActivity : ComponentActivity() {
                         Toast.LENGTH_LONG,
                     ).show()
                 }.onFailure { err ->
+                    android.util.Log.e("bhr_app", "importRuntimeBase failed", err)
                     Toast.makeText(this, getString(R.string.import_base_failed, err.message ?: "$err"), Toast.LENGTH_LONG).show()
                 }
             }

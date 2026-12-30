@@ -225,6 +225,23 @@ using PFN_vkAllocateCommandBuffers = VkResult (*)(VkDevice, const VkCommandBuffe
 using PFN_vkResetCommandBuffer = VkResult (*)(VkCommandBuffer, uint32_t);
 using PFN_vkBeginCommandBuffer = VkResult (*)(VkCommandBuffer, const VkCommandBufferBeginInfo*);
 using PFN_vkEndCommandBuffer = VkResult (*)(VkCommandBuffer);
+struct VkAttachmentDescription {
+    uint32_t flags, format, samples, loadOp, storeOp, stencilLoadOp, stencilStoreOp, initialLayout, finalLayout;
+};
+
+struct VkRenderPassCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t flags;
+    uint32_t attachmentCount;
+    const VkAttachmentDescription* pAttachments;
+    uint32_t subpassCount;
+    const void* pSubpasses;
+    uint32_t dependencyCount;
+    const void* pDependencies;
+};
+
+using PFN_vkCreateRenderPass = VkResult (*)(VkDevice, const VkRenderPassCreateInfo*, const void*, uint64_t*);
 using PFN_vkCmdPipelineBarrier = void (*)(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, const void*, uint32_t, const void*, uint32_t, const VkImageMemoryBarrier*);
 using PFN_vkCmdCopyImageToBuffer = void (*)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
 using PFN_vkCmdBlitImage = void (*)(VkCommandBuffer, VkImage, uint32_t, VkImage, uint32_t, uint32_t, const VkImageBlit*, uint32_t);
@@ -299,6 +316,8 @@ PFN_vkCreateInstance g_real_create_inst = nullptr;
 PFN_vkCreateDevice g_real_create_dev = nullptr;
 PFN_vkDestroyDevice g_real_destroy_dev = nullptr;
 PFN_vkCmdBlitImage g_real_blit = nullptr;
+PFN_vkCreateRenderPass g_real_create_rp = nullptr;
+PFN_vkCmdPipelineBarrier g_real_barrier = nullptr;
 PFN_vkQueueSubmit g_real_submit = nullptr;
 PFN_vkAcquireNextImageKHR g_real_acquire = nullptr;
 PFN_vkDestroySemaphore g_real_destroy_sem = nullptr;
@@ -443,6 +462,45 @@ void clamp_extent(VkOffset3D o[2]) {
     if (o[0].x == o[1].x) o[1].x = o[0].x + 1;
     if (o[0].y == o[1].y) o[1].y = o[0].y + 1;
     if (o[0].z == o[1].z) o[1].z = o[0].z + 1;
+}
+
+constexpr uint32_t VK_LAYOUT_PRESENT_SRC_KHR = 1000001002u;
+constexpr uint32_t VK_LAYOUT_GENERAL = 1u;
+
+// 将标准 Vulkan RenderPass 中的 PRESENT_SRC_KHR 布局透明映射为 GENERAL，兼容无头后端
+VkResult wrap_vkCreateRenderPass(
+    VkDevice dev, const VkRenderPassCreateInfo* ci, const void* alloc, uint64_t* out) {
+    if (!g_real_create_rp) return -1;
+    if (!ci || !ci->attachmentCount || !ci->pAttachments || ci->attachmentCount > 16) {
+        return g_real_create_rp(dev, ci, alloc, out);
+    }
+    VkRenderPassCreateInfo copy = *ci;
+    VkAttachmentDescription atts[16];
+    memcpy(atts, ci->pAttachments, sizeof(VkAttachmentDescription) * ci->attachmentCount);
+    for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+        if (atts[i].initialLayout == VK_LAYOUT_PRESENT_SRC_KHR) atts[i].initialLayout = VK_LAYOUT_GENERAL;
+        if (atts[i].finalLayout == VK_LAYOUT_PRESENT_SRC_KHR) atts[i].finalLayout = VK_LAYOUT_GENERAL;
+    }
+    copy.pAttachments = atts;
+    return g_real_create_rp(dev, &copy, alloc, out);
+}
+
+void wrap_vkCmdPipelineBarrier(
+    VkCommandBuffer cmd, uint32_t srcStage, uint32_t dstStage, uint32_t depFlags,
+    uint32_t memCnt, const void* pMem, uint32_t bufCnt, const void* pBuf,
+    uint32_t imgCnt, const VkImageMemoryBarrier* pImg) {
+    if (!g_real_barrier) return;
+    if (!imgCnt || !pImg || imgCnt > 16) {
+        g_real_barrier(cmd, srcStage, dstStage, depFlags, memCnt, pMem, bufCnt, pBuf, imgCnt, pImg);
+        return;
+    }
+    VkImageMemoryBarrier fixed[16];
+    memcpy(fixed, pImg, sizeof(VkImageMemoryBarrier) * imgCnt);
+    for (uint32_t i = 0; i < imgCnt; i++) {
+        if (fixed[i].oldLayout == VK_LAYOUT_PRESENT_SRC_KHR) fixed[i].oldLayout = VK_LAYOUT_GENERAL;
+        if (fixed[i].newLayout == VK_LAYOUT_PRESENT_SRC_KHR) fixed[i].newLayout = VK_LAYOUT_GENERAL;
+    }
+    g_real_barrier(cmd, srcStage, dstStage, depFlags, memCnt, pMem, bufCnt, pBuf, imgCnt, fixed);
 }
 
 void wrap_vkCmdBlitImage(
@@ -993,6 +1051,14 @@ PFN_vkVoidFunction wrap_lookup(const char* name, PFN_vkVoidFunction real_fn) {
     if (strcmp(name, "vkCmdBlitImage") == 0) {
         g_real_blit = reinterpret_cast<PFN_vkCmdBlitImage>(real_fn);
         return reinterpret_cast<PFN_vkVoidFunction>(wrap_vkCmdBlitImage);
+    }
+    if (strcmp(name, "vkCreateRenderPass") == 0) {
+        g_real_create_rp = reinterpret_cast<PFN_vkCreateRenderPass>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(wrap_vkCreateRenderPass);
+    }
+    if (strcmp(name, "vkCmdPipelineBarrier") == 0) {
+        g_real_barrier = reinterpret_cast<PFN_vkCmdPipelineBarrier>(real_fn);
+        return reinterpret_cast<PFN_vkVoidFunction>(wrap_vkCmdPipelineBarrier);
     }
     if (strcmp(name, "vkQueueSubmit") == 0) {
         g_real_submit = reinterpret_cast<PFN_vkQueueSubmit>(real_fn);

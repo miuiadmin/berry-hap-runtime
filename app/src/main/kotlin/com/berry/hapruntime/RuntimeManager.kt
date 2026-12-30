@@ -202,6 +202,7 @@ object RuntimeManager {
         addAsset("bhr-drivers/libteec.so", "vendor/lib64/libteec.so")
         addAsset("bhr-drivers/vulkan.bhr.so", "vendor/lib64/passthrough/vulkan.bhr.so")
         addAsset("bhr-drivers/vulkan_driver_bhr.json", "vendor/etc/vulkan/icd.d/vulkan_driver_v200.json")
+        addAsset("bhr-drivers/vulkan_driver_bhr.json", "vendor/etc/vulkan/icd.d/vulkan_driver_bhr.json")
 
         // 将 overlay/masked-app-mode 中声明的非核心服务屏蔽为空配置
         val maskedLines = runCatching {

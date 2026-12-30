@@ -333,9 +333,10 @@ object FirmwareImporter {
             val musl = File(root, rel)
             if (!musl.isFile || Files.isSymbolicLink(musl.toPath())) continue
             val backup = File(dir, "original/$rel")
-            if (!backup.isFile) {
+            val fresh = MuslPatcher.restorePristine(musl.readBytes(), hostPageSize)
+            if (fresh.size >= 64 && fresh[0] == 0x7f.toByte() && fresh[1] == 'E'.code.toByte()) {
                 backup.parentFile?.mkdirs()
-                backup.writeBytes(MuslPatcher.restorePristine(musl.readBytes(), hostPageSize))
+                backup.writeBytes(fresh)
             }
             val res = MuslPatcher.patch(backup.readBytes(), rtEntryAddr, interceptedCalls, hostPageSize)
             File(root, "$rel.stubs").writeBytes(res.stubs)
