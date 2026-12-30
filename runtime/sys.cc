@@ -525,6 +525,38 @@ extern "C" i64 rt_sys(u64* x) {
             }
             return r;
         }
+        case N_recvmsg: {
+            i64 r = raw_sc(N_recvmsg, x[0], x[1], x[2]);
+            // 改写 Unix 套接字辅助控制消息中的 SCM_CREDENTIALS (SOL_SOCKET=1, type=2)
+            if (r >= 0 && x[1]) {
+                struct MsgHdr {
+                    void* name; u32 namelen; u32 p0;
+                    void* iov; u64 iovlen;
+                    u8* control; u64 controllen;
+                    u32 flags; u32 p1;
+                };
+                struct CMsgHdr { u64 len; int level; int type; };
+                struct UCred { i32 pid; u32 uid; u32 gid; };
+                auto* mh = (MsgHdr*)x[1];
+                if (mh->control && mh->controllen >= sizeof(CMsgHdr) + sizeof(UCred)) {
+                    u64 off = 0;
+                    while (off + sizeof(CMsgHdr) <= mh->controllen) {
+                        auto* cm = (CMsgHdr*)(mh->control + off);
+                        if (cm->len < sizeof(CMsgHdr) || off + cm->len > mh->controllen) break;
+                        if (cm->level == 1 && cm->type == 2 && cm->len >= sizeof(CMsgHdr) + sizeof(UCred)) {
+                            auto* cr = (UCred*)(mh->control + off + sizeof(CMsgHdr));
+                            if (cr->pid > 0) {
+                                TaskEntry* te = task_lookup((u32)cr->pid);
+                                if (te) { cr->uid = te->uid; cr->gid = te->gid; }
+                                else if ((u32)cr->pid == current_pid()) { cr->uid = g_ids.euid; cr->gid = g_ids.egid; }
+                            }
+                        }
+                        off += (cm->len + 7ul) & ~7ul;
+                    }
+                }
+            }
+            return r;
+        }
         default:
             return raw_sc(nr, x[0], x[1], x[2], x[3], x[4], x[5]);
     }

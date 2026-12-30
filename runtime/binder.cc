@@ -208,6 +208,61 @@ static u8* proc_buf_base(u32 proc_idx) {
     return (u8*)(ARENA_ADDR + ARENA_DATA_OFFSET + (u64)proc_idx * (u64)B_PROC_BUF_SIZE);
 }
 
+static void binder_buf_init(BinderProc& p) {
+    p.slab_count = 1;
+    p.slabs[0] = {0, B_PROC_BUF_SIZE, 0};
+}
+
+// 首次适应 + 切分分配器：为入站事务分配 8 字节对齐缓冲区（杜绝旧环游标覆写活事务）
+static bool binder_buf_alloc(BinderProc& p, u32 bytes, u64& out_off) {
+    u32 need = (bytes + 7u) & ~7u;
+    if (need == 0) need = 8u;
+    if (p.slab_count == 0) binder_buf_init(p);
+
+    for (u32 i = 0; i < p.slab_count; i++) {
+        if (p.slabs[i].used || p.slabs[i].len < need) continue;
+        out_off = p.slabs[i].off;
+        u32 rem = p.slabs[i].len - need;
+        p.slabs[i].used = 1;
+        if (rem >= 8u && p.slab_count < B_MAX_SLABS) {
+            for (u32 k = p.slab_count; k > i + 1; k--) p.slabs[k] = p.slabs[k - 1];
+            p.slabs[i].len = need;
+            p.slabs[i + 1] = {p.slabs[i].off + need, rem, 0};
+            p.slab_count++;
+        }
+        return true;
+    }
+    // 兜底：若对方未调用 BC_FREE_BUFFER 导致碎片/占满，按最早槽回收避免测试客户端阻塞死锁
+    binder_buf_init(p);
+    if (need > B_PROC_BUF_SIZE) return false;
+    return binder_buf_alloc(p, need, out_off);
+}
+
+// BC_FREE_BUFFER 精确回收对应块并向左右合并相邻空闲块
+static void binder_buf_free(BinderProc& p, u32 proc_idx, u64 user_ptr) {
+    u64 base = (u64)proc_buf_base(proc_idx);
+    if (user_ptr < base || user_ptr >= base + B_PROC_BUF_SIZE) return;
+    u32 off = (u32)(user_ptr - base);
+    for (u32 i = 0; i < p.slab_count; i++) {
+        if (p.slabs[i].used && p.slabs[i].off == off) {
+            p.slabs[i].used = 0;
+            // 向右合并
+            if (i + 1 < p.slab_count && !p.slabs[i + 1].used) {
+                p.slabs[i].len += p.slabs[i + 1].len;
+                for (u32 k = i + 1; k + 1 < p.slab_count; k++) p.slabs[k] = p.slabs[k + 1];
+                p.slab_count--;
+            }
+            // 向左合并
+            if (i > 0 && !p.slabs[i - 1].used) {
+                p.slabs[i - 1].len += p.slabs[i].len;
+                for (u32 k = i; k + 1 < p.slab_count; k++) p.slabs[k] = p.slabs[k + 1];
+                p.slab_count--;
+            }
+            return;
+        }
+    }
+}
+
 static u32 get_or_create_thread(u32 proc_idx, u32 tid) {
     for (u32 i = 0; i < B_MAX_THREADS; i++) {
         if (A->threads[i].used && A->threads[i].proc_idx == proc_idx && A->threads[i].tid == tid) {
@@ -339,6 +394,7 @@ i64 binder_open(u32 domain, int flags) {
     p.queue_head = p.queue_tail = 0xffffffffu;
     p.reply_head = p.reply_tail = 0xffffffffu;
     p.next_handle = 1;
+    binder_buf_init(p);
     arena_unlock(A->lock);
 
     int rx = create_rx_sock(pidx);
@@ -434,7 +490,16 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
             case BC_REGISTER_LOOPER:
             case BC_EXIT_LOOPER:
                 break;
-            case BC_FREE_BUFFER:
+            case BC_FREE_BUFFER: {
+                if (wpos + 8 > bwr->write_size) return -EINVAL;
+                u64 buf_ptr = 0;
+                memcpy(&buf_ptr, (const u8*)bwr->write_buffer + wpos, 8);
+                wpos += 8;
+                arena_lock(A->lock);
+                binder_buf_free(me, self, buf_ptr);
+                arena_unlock(A->lock);
+                break;
+            }
             case BC_DEAD_BINDER_DONE:
                 if (wpos + 8 > bwr->write_size) return -EINVAL;
                 wpos += 8;
@@ -530,9 +595,11 @@ static i64 handle_write_read(LocalBinderFd* bf, BinderWriteRead* bwr) {
                     return -ENOMEM;
                 }
                 BinderProc& dst = A->procs[dst_proc];
-                if (dst.buf_cursor + total > B_PROC_BUF_SIZE) dst.buf_cursor = 0;
-                u64 off = dst.buf_cursor;
-                dst.buf_cursor += (u32)((total + 7) & ~7ul);
+                u64 off = 0;
+                if (!binder_buf_alloc(dst, (u32)total, off)) {
+                    arena_unlock(A->lock);
+                    return -ENOMEM;
+                }
 
                 u8* dptr = proc_buf_base(dst_proc) + off;
                 if (tr.data_size) memcpy(dptr, (const void*)tr.data_ptr, tr.data_size);

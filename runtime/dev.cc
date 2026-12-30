@@ -259,6 +259,82 @@ static bool handle_input_ioctl(u64 fd, u32 cmd, u64 arg, i64& ret) {
     return true;
 }
 
+static int append_u32(char* out, int cap, int pos, u32 v) {
+    char t[12]; int k = 0;
+    do { t[k++] = (char)('0' + (v % 10)); v /= 10; } while (v);
+    while (k && pos < cap - 1) out[pos++] = t[--k];
+    return pos;
+}
+
+static int append_str(char* out, int cap, int pos, const char* s) {
+    while (*s && pos < cap - 1) out[pos++] = *s++;
+    return pos;
+}
+
+// 改写 /proc/self/status 与 /proc/<pid>/status 中的 Uid/Gid/Cap* 行，避免鸿蒙守护进程看到真实 Android UID 拒绝连接
+static i64 open_proc_status(const char* g) {
+    const char* p = g + 6; // skip "/proc/"
+    const char* e = p;
+    while (*e && *e != '/') e++;
+    if (!streq(e, "/status") || e == p) return -ENOENT;
+    if (!starts_with(p, "self/") && (*p < '0' || *p > '9')) return -ENOENT;
+
+    u32 ruid = g_ids.ruid, euid = g_ids.euid, suid = g_ids.suid;
+    u32 rgid = g_ids.rgid, egid = g_ids.egid, sgid = g_ids.sgid;
+    if (!starts_with(p, "self/")) {
+        u32 pid = 0;
+        for (const char* q = p; q < e; q++) pid = pid * 10 + (u32)(*q - '0');
+        TaskEntry* te = task_lookup(pid);
+        if (te) {
+            ruid = euid = suid = te->uid;
+            rgid = egid = sgid = te->gid;
+        }
+    }
+
+    i64 fd = raw_sc(N_openat, (u64)-100, (u64)g, 02000000);
+    if (fd < 0) return -ENOENT;
+    char in[4096], out[4608];
+    i64 n = 0, r;
+    while (n < 4095 && (r = raw_sc(N_read, (u64)fd, (u64)(in + n), (u64)(4095 - n))) > 0) n += r;
+    raw_sc(N_close, (u64)fd);
+    if (n <= 0) return -ENOENT;
+    in[n] = '\0';
+
+    int op = 0;
+    int i = 0;
+    while (i < n && op < (int)sizeof(out) - 96) {
+        int line_start = i;
+        while (i < n && in[i] != '\n') i++;
+        int line_end = i;
+        if (i < n && in[i] == '\n') i++;
+
+        if (starts_with(in + line_start, "Uid:\t")) {
+            op = append_str(out, sizeof(out), op, "Uid:\t");
+            op = append_u32(out, sizeof(out), op, ruid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, euid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, suid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, euid); op = append_str(out, sizeof(out), op, "\n");
+        } else if (starts_with(in + line_start, "Gid:\t")) {
+            op = append_str(out, sizeof(out), op, "Gid:\t");
+            op = append_u32(out, sizeof(out), op, rgid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, egid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, sgid); op = append_str(out, sizeof(out), op, "\t");
+            op = append_u32(out, sizeof(out), op, egid); op = append_str(out, sizeof(out), op, "\n");
+        } else if (starts_with(in + line_start, "CapEff:\t") || starts_with(in + line_start, "CapPrm:\t")) {
+            for (int k = 0; k < 8; k++) out[op++] = in[line_start + k];
+            op = append_str(out, sizeof(out), op, (euid == 0) ? "000001ffffffffff\n" : "0000000000000000\n");
+        } else {
+            int l = line_end - line_start;
+            if (op + l + 1 < (int)sizeof(out)) {
+                memcpy(out + op, in + line_start, (u64)l);
+                op += l;
+                out[op++] = '\n';
+            }
+        }
+    }
+    return memfd_with_text(out, (u64)op);
+}
+
 i64 dev_open(const char* g, int flags) {
     int ce = (flags & 02000000) ? 1 : 0;
     if (starts_with(g, "/proc/")) {
@@ -266,6 +342,8 @@ i64 dev_open(const char* g, int flags) {
             return raw_sc(N_openat, (u64)-100, (u64)"/dev/null", 02 | (flags & 02000000));
         }
         i64 r = open_proc_cmdline(g);
+        if (r != -ENOENT) return r;
+        r = open_proc_status(g);
         if (r != -ENOENT) return r;
         return -ENOENT;
     }

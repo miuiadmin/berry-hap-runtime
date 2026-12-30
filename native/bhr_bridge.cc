@@ -56,7 +56,7 @@ struct DisplayHost {
     std::mutex mu;
     ANativeWindow* window = nullptr;
     ASurfaceControl* root_sc = nullptr;
-    ASurfaceControl* layer_sc = nullptr;
+    ASurfaceControl* layer_scs[BHR_DISP_MAX_LAYERS]{};
     int listen_fd = -1;
     int client_fd = -1;
     int touch_fifo_fd = -1;
@@ -238,13 +238,17 @@ bool recv_msg(int fd, BhrDispMsg& m, int* out_fds, int& out_nfds) {
 }
 
 void detach_surface_controls_locked() {
-    if (g_host.layer_sc) {
-        ASurfaceTransaction* tx = ASurfaceTransaction_create();
-        ASurfaceTransaction_reparent(tx, g_host.layer_sc, nullptr);
+    ASurfaceTransaction* tx = nullptr;
+    for (uint32_t i = 0; i < BHR_DISP_MAX_LAYERS; i++) {
+        if (!g_host.layer_scs[i]) continue;
+        if (!tx) tx = ASurfaceTransaction_create();
+        ASurfaceTransaction_reparent(tx, g_host.layer_scs[i], nullptr);
+        ASurfaceControl_release(g_host.layer_scs[i]);
+        g_host.layer_scs[i] = nullptr;
+    }
+    if (tx) {
         ASurfaceTransaction_apply(tx);
         ASurfaceTransaction_delete(tx);
-        ASurfaceControl_release(g_host.layer_sc);
-        g_host.layer_sc = nullptr;
     }
     if (g_host.root_sc) {
         ASurfaceControl_release(g_host.root_sc);
@@ -267,43 +271,59 @@ void release_all_buffers_locked() {
     g_host.buffers.clear();
 }
 
-// 通过 Android 公共 NDK ASurfaceControl API 呈像 AHardwareBuffer（纯 GPU 路径零拷贝；CPU 共享 memfd 路径逐行拷贝后提交）
-void present_layer_locked(const BhrDispLayer& layer, int acquire_fence_fd) {
-    if (!g_host.layer_sc) {
-        if (acquire_fence_fd >= 0) close(acquire_fence_fd);
-        return;
-    }
-    auto it = g_host.buffers.find(layer.buffer_id);
-    if (it == g_host.buffers.end() || !it->second.ahb) {
-        if (acquire_fence_fd >= 0) close(acquire_fence_fd);
-        return;
-    }
-    HostBuffer& hb = it->second;
-    if (hb.mem_ptr) {
-        void* dst_bits = nullptr;
-        if (AHardwareBuffer_lock(hb.ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &dst_bits) == 0 && dst_bits) {
-            AHardwareBuffer_Desc d{};
-            AHardwareBuffer_describe(hb.ahb, &d);
-            uint32_t dst_stride = d.stride * hb.bpp;
-            uint32_t row_bytes = hb.width * hb.bpp;
-            if (row_bytes > dst_stride) row_bytes = dst_stride;
-            if (row_bytes > hb.stride) row_bytes = hb.stride;
-            auto* s = static_cast<const uint8_t*>(hb.mem_ptr);
-            auto* dst = static_cast<uint8_t*>(dst_bits);
-            for (uint32_t y = 0; y < hb.height; y++) {
-                memcpy(dst + (size_t)y * dst_stride, s + (size_t)y * hb.stride, row_bytes);
-            }
-            AHardwareBuffer_unlock(hb.ahb, nullptr);
-        }
-    }
+// 单次原子 ASurfaceTransaction 同步合成最多 12 层（应用主层 + 视频层 + 输入法/状态浮层，零撕裂！）
+void present_frame_locked(const BhrDispMsg& msg, int* fds, int nfds, bool* fd_consumed) {
+    if (!g_host.root_sc) return;
+    uint32_t cnt = msg.layer_count;
+    if (cnt > BHR_DISP_MAX_LAYERS) cnt = BHR_DISP_MAX_LAYERS;
+
     ASurfaceTransaction* tx = ASurfaceTransaction_create();
-    ASurfaceTransaction_setBuffer(tx, g_host.layer_sc, hb.ahb, acquire_fence_fd);
-    ASurfaceTransaction_setVisibility(tx, g_host.layer_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
-    ASurfaceTransaction_setBufferAlpha(tx, g_host.layer_sc, layer.alpha > 0.f ? layer.alpha : 1.f);
-    ARect src{layer.crop[0], layer.crop[1], layer.crop[0] + layer.crop[2], layer.crop[1] + layer.crop[3]};
-    ARect dst{layer.dst[0], layer.dst[1], layer.dst[0] + layer.dst[2], layer.dst[1] + layer.dst[3]};
-    if (layer.crop[2] > 0 && layer.crop[3] > 0 && layer.dst[2] > 0 && layer.dst[3] > 0) {
-        ASurfaceTransaction_setGeometry(tx, g_host.layer_sc, src, dst, 0);
+    for (uint32_t i = 0; i < BHR_DISP_MAX_LAYERS; i++) {
+        ASurfaceControl* sc = g_host.layer_scs[i];
+        if (!sc) continue;
+        if (i >= cnt) {
+            ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            continue;
+        }
+        const BhrDispLayer& layer = msg.layers[i];
+        int acquire_fence = -1;
+        if (layer.fence_idx >= 0 && layer.fence_idx < nfds) {
+            acquire_fence = fds[layer.fence_idx];
+            fd_consumed[layer.fence_idx] = true;
+        }
+        auto it = g_host.buffers.find(layer.buffer_id);
+        if (it == g_host.buffers.end() || !it->second.ahb) {
+            if (acquire_fence >= 0) close(acquire_fence);
+            ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            continue;
+        }
+        HostBuffer& hb = it->second;
+        if (hb.mem_ptr) {
+            void* dst_bits = nullptr;
+            if (AHardwareBuffer_lock(hb.ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &dst_bits) == 0 && dst_bits) {
+                AHardwareBuffer_Desc d{};
+                AHardwareBuffer_describe(hb.ahb, &d);
+                uint32_t dst_stride = d.stride * hb.bpp;
+                uint32_t row_bytes = hb.width * hb.bpp;
+                if (row_bytes > dst_stride) row_bytes = dst_stride;
+                if (row_bytes > hb.stride) row_bytes = hb.stride;
+                auto* s = static_cast<const uint8_t*>(hb.mem_ptr);
+                auto* dst = static_cast<uint8_t*>(dst_bits);
+                for (uint32_t y = 0; y < hb.height; y++) {
+                    memcpy(dst + (size_t)y * dst_stride, s + (size_t)y * hb.stride, row_bytes);
+                }
+                AHardwareBuffer_unlock(hb.ahb, nullptr);
+            }
+        }
+        ASurfaceTransaction_setBuffer(tx, sc, hb.ahb, acquire_fence);
+        ASurfaceTransaction_setZOrder(tx, sc, (int32_t)i);
+        ASurfaceTransaction_setVisibility(tx, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+        ASurfaceTransaction_setBufferAlpha(tx, sc, layer.alpha > 0.f ? layer.alpha : 1.f);
+        ARect src{layer.crop[0], layer.crop[1], layer.crop[0] + layer.crop[2], layer.crop[1] + layer.crop[3]};
+        ARect dst{layer.dst[0], layer.dst[1], layer.dst[0] + layer.dst[2], layer.dst[1] + layer.dst[3]};
+        if (layer.crop[2] > 0 && layer.crop[3] > 0 && layer.dst[2] > 0 && layer.dst[3] > 0) {
+            ASurfaceTransaction_setGeometry(tx, sc, src, dst, 0);
+        }
     }
     ASurfaceTransaction_apply(tx);
     ASurfaceTransaction_delete(tx);
@@ -358,39 +378,62 @@ void* host_loop(void*) {
                         if (afmt && msg.width > 0 && msg.height > 0) {
                             uint32_t bpp = bhr_bpp(msg.fmt);
                             uint32_t stride = bhr_row_display((uint32_t)msg.width * bpp, bpp);
-                            size_t mem_sz = (size_t)stride * (size_t)msg.height;
+                            bool gpu_direct = (msg.usage & BHR_USAGE_GPU_DIRECT) != 0;
                             AHardwareBuffer_Desc desc{};
                             desc.width = (uint32_t)msg.width;
                             desc.height = (uint32_t)msg.height;
                             desc.layers = 1;
                             desc.format = afmt;
-                            desc.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                            desc.usage = (gpu_direct ? 0ull : AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN) |
                                          AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                                          AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
                                          AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
                             AHardwareBuffer* ahb = nullptr;
-                            int mfd = (int)syscall(SYS_memfd_create, "bhr_disp_buf", 1);
-                            void* mptr = MAP_FAILED;
-                            if (mfd >= 0 && ftruncate(mfd, (off_t)mem_sz) == 0) {
-                                mptr = mmap(nullptr, mem_sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
-                            }
-                            if (AHardwareBuffer_allocate(&desc, &ahb) == 0 && ahb && mptr != MAP_FAILED) {
-                                uint64_t bid = 0;
-                                {
-                                    std::lock_guard<std::mutex> lk(g_host.mu);
-                                    bid = g_host.next_buf_id++;
-                                    g_host.buffers[bid] = HostBuffer{
-                                        ahb, mfd, mptr, mem_sz, (uint32_t)msg.width, (uint32_t)msg.height, stride, bpp,
-                                    };
+                            if (gpu_direct) {
+                                if (AHardwareBuffer_allocate(&desc, &ahb) == 0 && ahb) {
+                                    AHardwareBuffer_Desc actual{};
+                                    AHardwareBuffer_describe(ahb, &actual);
+                                    uint64_t bid = 0;
+                                    {
+                                        std::lock_guard<std::mutex> lk(g_host.mu);
+                                        bid = g_host.next_buf_id++;
+                                        g_host.buffers[bid] = HostBuffer{
+                                            ahb, -1, nullptr, 0, (uint32_t)msg.width, (uint32_t)msg.height,
+                                            actual.stride * bpp, bpp,
+                                        };
+                                    }
+                                    reply.buffer_id = bid;
+                                    reply.stride = actual.stride * bpp;
+                                    send_msg(fd, reply, BHR_DISP_HEAD_SIZE);
+                                    AHardwareBuffer_sendHandleToUnixSocket(ahb, fd);
+                                } else {
+                                    send_msg(fd, reply, BHR_DISP_HEAD_SIZE);
                                 }
-                                reply.buffer_id = bid;
-                                reply.stride = stride;
-                                send_msg_fd(fd, reply, BHR_DISP_HEAD_SIZE, mfd);
                             } else {
-                                if (mptr != MAP_FAILED) munmap(mptr, mem_sz);
-                                if (mfd >= 0) close(mfd);
-                                if (ahb) AHardwareBuffer_release(ahb);
-                                send_msg(fd, reply, BHR_DISP_HEAD_SIZE);
+                                size_t mem_sz = (size_t)stride * (size_t)msg.height;
+                                int mfd = (int)syscall(SYS_memfd_create, "bhr_disp_buf", 1);
+                                void* mptr = MAP_FAILED;
+                                if (mfd >= 0 && ftruncate(mfd, (off_t)mem_sz) == 0) {
+                                    mptr = mmap(nullptr, mem_sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+                                }
+                                if (AHardwareBuffer_allocate(&desc, &ahb) == 0 && ahb && mptr != MAP_FAILED) {
+                                    uint64_t bid = 0;
+                                    {
+                                        std::lock_guard<std::mutex> lk(g_host.mu);
+                                        bid = g_host.next_buf_id++;
+                                        g_host.buffers[bid] = HostBuffer{
+                                            ahb, mfd, mptr, mem_sz, (uint32_t)msg.width, (uint32_t)msg.height, stride, bpp,
+                                        };
+                                    }
+                                    reply.buffer_id = bid;
+                                    reply.stride = stride;
+                                    send_msg_fd(fd, reply, BHR_DISP_HEAD_SIZE, mfd);
+                                } else {
+                                    if (mptr != MAP_FAILED) munmap(mptr, mem_sz);
+                                    if (mfd >= 0) close(mfd);
+                                    if (ahb) AHardwareBuffer_release(ahb);
+                                    send_msg(fd, reply, BHR_DISP_HEAD_SIZE);
+                                }
                             }
                         } else {
                             send_msg(fd, reply, BHR_DISP_HEAD_SIZE);
@@ -407,15 +450,9 @@ void* host_loop(void*) {
                         break;
                     }
                     case BHR_OP_SHOW: {
-                        if (msg.layer_count > 0 && msg.layer_count <= BHR_DISP_MAX_LAYERS) {
-                            const BhrDispLayer& top = msg.layers[msg.layer_count - 1];
-                            int fence = -1;
-                            if (top.fence_idx >= 0 && top.fence_idx < nfds) {
-                                fence = fds[top.fence_idx];
-                                fd_consumed[top.fence_idx] = true;
-                            }
+                        if (msg.layer_count > 0) {
                             std::lock_guard<std::mutex> lk(g_host.mu);
-                            present_layer_locked(top, fence);
+                            present_frame_locked(msg, fds, nfds, fd_consumed);
                         }
                         g_host.frames_presented.fetch_add(1, std::memory_order_release);
                         BhrDispMsg done{};
@@ -531,7 +568,11 @@ Java_com_berry_hapruntime_NativeBridge_nativeAttachSurface(JNIEnv* env, jobject,
     if (nw) {
         g_host.root_sc = ASurfaceControl_createFromWindow(nw, "bhr_root");
         if (g_host.root_sc) {
-            g_host.layer_sc = ASurfaceControl_create(g_host.root_sc, "bhr_app_layer");
+            for (uint32_t i = 0; i < BHR_DISP_MAX_LAYERS; i++) {
+                char lname[24];
+                snprintf(lname, sizeof(lname), "bhr_layer_%u", i);
+                g_host.layer_scs[i] = ASurfaceControl_create(g_host.root_sc, lname);
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ enum {
     BINDER_VERSION                = 0xc0046209u,
     BC_TRANSACTION                = 0x40406300u,
     BC_REPLY                      = 0x40406301u,
+    BC_FREE_BUFFER                = 0x40086303u,
     BC_ENTER_LOOPER               = 0x0000630cu,
     BC_REQUEST_DEATH_NOTIFICATION = 0x4010630eu,
     BC_TRANSACTION_SG             = 0x40486311u,
@@ -246,14 +247,17 @@ static int run_multi_server(int expected_calls) {
                 p += sizeof(tr);
                 char reply[64];
                 snprintf(reply, sizeof(reply), "echo:%.*s", (int)tr.data_size, (const char*)tr.data_ptr);
-                uint8_t wreply[4 + sizeof(struct binder_transaction_data)];
+                uint8_t wreply[4 + sizeof(struct binder_transaction_data) + 12];
                 *(uint32_t*)wreply = BC_REPLY;
                 struct binder_transaction_data rep = {0};
                 rep.data_size = strlen(reply) + 1;
                 rep.data_ptr = (uint64_t)reply;
                 memcpy(wreply + 4, &rep, sizeof(rep));
+                uint32_t free_cmd = BC_FREE_BUFFER;
+                memcpy(wreply + 4 + sizeof(rep), &free_cmd, 4);
+                memcpy(wreply + 8 + sizeof(rep), &tr.data_ptr, 8);
                 struct binder_write_read rbwr = { sizeof(wreply), 0, (uint64_t)wreply, 0, 0, 0 };
-                CHECK(ioctl(fd, BINDER_WRITE_READ, &rbwr) == 0, "multi-server reply");
+                CHECK(ioctl(fd, BINDER_WRITE_READ, &rbwr) == 0, "multi-server reply+free");
                 served++;
             }
         }
@@ -298,6 +302,12 @@ static int run_multi_client(const char* cid, int rounds) {
                 memcpy(&rep, rbuf + p, sizeof(rep));
                 p += sizeof(rep);
                 CHECK(strcmp((const char*)rep.data_ptr, want) == 0, "multi-client exact echo match (no crosstalk)");
+                uint8_t fbuf[12];
+                uint32_t fcmd = BC_FREE_BUFFER;
+                memcpy(fbuf, &fcmd, 4);
+                memcpy(fbuf + 4, &rep.data_ptr, 8);
+                struct binder_write_read fbwr = { sizeof(fbuf), 0, (uint64_t)fbuf, 0, 0, 0 };
+                CHECK(ioctl(fd, BINDER_WRITE_READ, &fbwr) == 0, "multi-client BC_FREE_BUFFER");
                 ok = 1;
             }
         }

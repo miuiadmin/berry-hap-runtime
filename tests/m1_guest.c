@@ -124,10 +124,34 @@ int main(int argc, char** argv) {
     socklen_t clen = sizeof(cred);
     CHECK(getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0, "getsockopt SO_PEERCRED");
     CHECK(cred.uid == 1000 && cred.gid == 1000, "SO_PEERCRED virtual uid/gid == 1000");
+
+    // 4e. /proc/self/status 虚拟 Uid/Gid 改写与 recvmsg SCM_CREDENTIALS 改写验证
+    int stfd = open("/proc/self/status", O_RDONLY);
+    CHECK(stfd >= 0, "open /proc/self/status");
+    char stbuf[2048] = {0};
+    ssize_t stn = read(stfd, stbuf, sizeof(stbuf) - 1);
+    close(stfd);
+    CHECK(stn > 0 && strstr(stbuf, "Uid:\t1000\t1000\t1000\t1000\n") != NULL, "/proc/self/status virtual Uid==1000");
+
+    int one = 1;
+    CHECK(setsockopt(sv[0], SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) == 0, "SO_PASSCRED");
+    char ping = 'P', pong = 0;
+    CHECK(send(sv[1], &ping, 1, 0) == 1, "send for SCM_CREDENTIALS");
+    struct iovec iov = {&pong, 1};
+    char cbuf[64] = {0};
+    struct msghdr mh = {0};
+    mh.msg_iov = &iov; mh.msg_iovlen = 1;
+    mh.msg_control = cbuf; mh.msg_controllen = sizeof(cbuf);
+    CHECK(recvmsg(sv[0], &mh, 0) == 1, "recvmsg SCM_CREDENTIALS");
+    struct cmsghdr* cm = CMSG_FIRSTHDR(&mh);
+    CHECK(cm && cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS, "got SCM_CREDENTIALS");
+    struct ucred* rcr = (struct ucred*)CMSG_DATA(cm);
+    CHECK(rcr->uid == 1000 && rcr->gid == 1000, "SCM_CREDENTIALS virtual uid/gid == 1000");
+
     CHECK(setuid(0) == 0 && setgid(0) == 0, "restore uid/gid 0");
     close(sv[0]);
     close(sv[1]);
-    printf("[m1_guest] /dev/ashmem, /sys/fs/selinux, /dev/input/event0, /dev/kmsg, appspawn & SO_PEERCRED OK\n");
+    printf("[m1_guest] /dev/ashmem, selinux, input, kmsg, appspawn, SO_PEERCRED, /proc/status & SCM_CREDENTIALS OK\n");
 
     // 5. execve 重入验证
     pid_t pid = fork();

@@ -8,6 +8,7 @@
 
 #define BHR_DISP_ABI_VERSION 1u
 #define BHR_DISP_MAX_LAYERS  12u
+#define BHR_USAGE_GPU_DIRECT (1ull << 62) // 请求纯零拷贝 AHardwareBuffer 句柄（Turnip/PanVK GPU 渲染直通）
 
 enum BhrDispOp : uint32_t {
     BHR_OP_ALLOC   = 1,

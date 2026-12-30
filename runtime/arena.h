@@ -30,14 +30,21 @@ extern MntTable g_proc_mounts;
 
 // ---- 用户态 Binder 数据结构（全部位于 Arena 共享区） ----
 enum {
-    B_MAX_PROCS   = 128,
+    B_MAX_PROCS   = 64,
     B_MAX_THREADS = 512,
     B_MAX_NODES   = 1024,
     B_MAX_REFS    = 2048,
     B_MAX_TXNS    = 1024,
     B_MAX_FDS     = 16,
     B_TXN_STACK   = 8,
-    B_PROC_BUF_SIZE = 256 * 1024, // 每进程 256 KB 事务数据环（后续按需扩至 4 MB）
+    B_MAX_SLABS   = 64,
+    B_PROC_BUF_SIZE = 1024 * 1024, // 每进程 1 MB 事务缓冲池（支持 BC_FREE_BUFFER 精确回收与相邻块合并）
+};
+
+struct BinderBufSpan {
+    u32 off;
+    u32 len;
+    u8  used;
 };
 
 struct BinderThread {
@@ -107,7 +114,8 @@ struct BinderProc {
     u32 reply_tail;
     u32 death_head;  // 待投递死亡通知计数
     u32 next_handle;
-    u32 buf_cursor;  // 接收数据区写入游标
+    u32 slab_count;
+    BinderBufSpan slabs[B_MAX_SLABS];
     u64 mmap_user_base;
     u64 mmap_size;
     u8  fd_sock_ready;
