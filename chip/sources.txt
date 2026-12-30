@@ -1,0 +1,10 @@
+# OpenHarmony 开源软件安全芯片（HUKS / UserAuth / PinAuth）上游仓库与固定提交哈希
+# 所有组件均为开源 Apache-2.0 / BSD-3，不含任何厂商专有固件。
+security_huks https://github.com/openharmony/security_huks.git 334b31453086b90ebe8ab70cc8d9e90cd6694149
+drivers_peripheral https://github.com/openharmony/drivers_peripheral.git 448a669f3555f90d042e3f7dd02972a9478381da
+drivers_interface https://github.com/openharmony/drivers_interface.git 74caef74888bc73eecd3719e59f09b7e4b4e9d6f
+drivers_hdf_core https://github.com/openharmony/drivers_hdf_core.git e14801f662a84540349248d843e7143dbb927b40
+commonlibrary_c_utils https://github.com/openharmony/commonlibrary_c_utils.git b807d3dadb7dbb7639fe85b3a5f72da18d318da2
+hiviewdfx_hilog https://github.com/openharmony/hiviewdfx_hilog.git 393d7e9a690edb76ed27e710b472623daf650dc8
+third_party_bounds_checking_function https://github.com/openharmony/third_party_bounds_checking_function.git 61baa7a3eb9347efca58397d1d0504faa96d79f0
+useriam_user_auth_framework https://github.com/openharmony/useriam_user_auth_framework.git a64a812c0507dc8d3301a1be8665101cfdbe94a4

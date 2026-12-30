@@ -1,0 +1,6 @@
+# Berry HAP Runtime 无头虚拟空间预置参数：跳过 OOBE 开机向导、关闭锁屏与休眠等待
+const.bhr.mode=virtual_space
+persist.bhr.oobe_skipped=true
+persist.sys.lockscreen.disabled=true
+persist.power.hibernate.enable=false
+const.hds.immersive_material_level=0

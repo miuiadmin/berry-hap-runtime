@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" role="img" aria-label="Berry HAP Runtime: Run HarmonyOS .hap apps on Android. No VM, no root.">
+  <rect width="1280" height="360" rx="40" fill="#f3e8ff"/>
+  <g transform="translate(88, 52)">
+    <rect x="0" y="0" width="256" height="256" rx="56" fill="#6d28d9"/>
+    <path d="M128 46 L194 84 L194 160 L128 198 L62 160 L62 84 Z" fill="none" stroke="#f3e8ff" stroke-width="14" stroke-linejoin="round"/>
+    <path d="M128 46 L128 122 M128 122 L194 84 M128 122 L62 84 M128 122 L128 198" fill="none" stroke="#f3e8ff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+    <circle cx="128" cy="122" r="16" fill="#f3e8ff"/>
+    <circle cx="176" cy="196" r="14" fill="#c4b5fd"/>
+    <circle cx="204" cy="184" r="10" fill="#ddd6fe"/>
+  </g>
+  <text x="404" y="168" fill="#5b21b6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="78" font-weight="700" letter-spacing="-1.5">Berry HAP Runtime</text>
+  <text x="408" y="236" fill="#4c1d95" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="31" font-weight="500" opacity="0.88">Run HarmonyOS .hap apps on Android. No VM, no root.</text>
+</svg>

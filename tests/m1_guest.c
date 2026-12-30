@@ -1,0 +1,122 @@
+// M1 集成测试程序：在 bhr 沙箱内作为普通非 root UID 进程运行，验证 ELF/musl 改写、seccomp 兜底、虚拟挂载、设备与 execve 重入。
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { fprintf(stderr, "FAIL: %s (errno=%d)\n", msg, errno); return 1; } \
+} while (0)
+
+static long inline_getuid(void) {
+    register long x8 asm("x8") = 174; // SYS_getuid on aarch64
+    register long x0 asm("x0");
+    asm volatile("svc #0" : "=r"(x0) : "r"(x8) : "memory");
+    return x0;
+}
+
+int main(int argc, char** argv) {
+    if (argc >= 2 && strcmp(argv[1], "--child") == 0) {
+        char exe[256] = {0};
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        CHECK(n > 0 && strcmp(exe, "/bin/m1_guest") == 0, "child /proc/self/exe");
+        CHECK(getuid() == 0, "child virtual uid == 0");
+        printf("[m1_guest:child] execve re-entry OK (exe=%s, uid=%u)\n", exe, getuid());
+        return 42;
+    }
+
+    // 1. 虚拟凭据（快路径 patched musl + 慢路径内联 svc #0 seccomp SIGSYS）
+    CHECK(getuid() == 0, "initial virtual uid == 0");
+    CHECK(setuid(2000) == 0, "virtual setuid(2000)");
+    CHECK(getuid() == 2000, "patched musl getuid() == 2000");
+    CHECK(inline_getuid() == 2000, "seccomp SIGSYS fallback inline getuid() == 2000");
+    CHECK(setuid(0) == 0, "restore virtual uid == 0");
+    printf("[m1_guest] fast-path + seccomp fallback credentials OK\n");
+
+    // 2. /proc/self/cmdline 与 /proc/self/exe 去前缀验证
+    char cmd[256] = {0};
+    int cfd = open("/proc/self/cmdline", O_RDONLY);
+    CHECK(cfd >= 0, "open /proc/self/cmdline");
+    ssize_t cn = read(cfd, cmd, sizeof(cmd) - 1);
+    close(cfd);
+    CHECK(cn > 0 && strcmp(cmd, "/bin/m1_guest") == 0, "cmdline hides bhr wrapper");
+
+    char exe[256] = {0};
+    ssize_t en = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    CHECK(en > 0 && strcmp(exe, "/bin/m1_guest") == 0, "/proc/self/exe == /bin/m1_guest");
+    printf("[m1_guest] /proc/self/cmdline & /proc/self/exe OK\n");
+
+    // 3. 沙箱路径与用户态 MS_BIND 虚拟挂载（无 CAP_SYS_ADMIN！）
+    char cwd[128] = {0};
+    CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, "/") == 0, "getcwd == /");
+    mkdir("/real_data", 0755);
+    mkdir("/mnt", 0755);
+    mkdir("/mnt/alias", 0755);
+    int wfd = open("/real_data/hello.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    CHECK(wfd >= 0, "create /real_data/hello.txt");
+    CHECK(write(wfd, "sandbox-mount-ok", 16) == 16, "write hello.txt");
+    close(wfd);
+
+    CHECK(mount("/real_data", "/mnt/alias", NULL, MS_BIND, NULL) == 0, "virtual MS_BIND mount");
+    int rfd = open("/mnt/alias/hello.txt", O_RDONLY);
+    CHECK(rfd >= 0, "open via virtual mount /mnt/alias/hello.txt");
+    char rbuf[32] = {0};
+    CHECK(read(rfd, rbuf, sizeof(rbuf) - 1) == 16 && strcmp(rbuf, "sandbox-mount-ok") == 0, "read via virtual mount");
+    close(rfd);
+    printf("[m1_guest] virtual sandbox & MS_BIND mount OK\n");
+
+    // 4. 虚拟设备：/dev/ashmem 与 /sys/fs/selinux/enforce
+    int afd = open("/dev/ashmem", O_RDWR);
+    CHECK(afd >= 0, "open /dev/ashmem");
+    CHECK(ioctl(afd, 0x40087703 /* ASHMEM_SET_SIZE */, (unsigned long)4096) == 0, "ASHMEM_SET_SIZE");
+    CHECK(ioctl(afd, 0x00007704 /* ASHMEM_GET_SIZE */, 0) == 4096, "ASHMEM_GET_SIZE");
+    char* am = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, afd, 0);
+    CHECK(am != MAP_FAILED, "mmap ashmem");
+    strcpy(am, "ashmem-works");
+    CHECK(strcmp(am, "ashmem-works") == 0, "ashmem rw");
+    munmap(am, 4096);
+    close(afd);
+
+    int sfd = open("/sys/fs/selinux/enforce", O_RDONLY);
+    CHECK(sfd >= 0, "open /sys/fs/selinux/enforce");
+    char sb[8] = {0};
+    CHECK(read(sfd, sb, sizeof(sb) - 1) == 1 && sb[0] == '0', "selinux enforce == 0");
+    close(sfd);
+
+    // 4b. 虚拟触摸屏 /dev/input/event0 EVIOCGNAME + EVIOCGABS 分辨率 ioctl 验证
+    int ifd = open("/dev/input/event0", O_RDWR | O_NONBLOCK);
+    CHECK(ifd >= 0, "open /dev/input/event0");
+    char iname[64] = {0};
+    CHECK(ioctl(ifd, 0x80404506 /* EVIOCGNAME(64) */, iname) > 0 && strcmp(iname, "bhr touch screen") == 0,
+          "EVIOCGNAME == bhr touch screen");
+    uint32_t abs_x[6] = {0}, abs_y[6] = {0};
+    CHECK(ioctl(ifd, 0x80184575 /* EVIOCGABS(ABS_MT_POSITION_X=0x35) */, abs_x) > 0 && abs_x[2] == 1079,
+          "EVIOCGABS X max == 1079");
+    CHECK(ioctl(ifd, 0x80184576 /* EVIOCGABS(ABS_MT_POSITION_Y=0x36) */, abs_y) > 0 && abs_y[2] == 2399,
+          "EVIOCGABS Y max == 2399");
+    close(ifd);
+    printf("[m1_guest] /dev/ashmem, /sys/fs/selinux & /dev/input/event0 EVIOCG* OK\n");
+
+    // 5. execve 重入验证
+    pid_t pid = fork();
+    CHECK(pid >= 0, "fork");
+    if (pid == 0) {
+        char* child_av[] = {"/bin/m1_guest", "--child", NULL};
+        char* child_ev[] = {NULL};
+        execve("/bin/m1_guest", child_av, child_ev);
+        _exit(99);
+    }
+    int st = 0;
+    CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 42, "child exited 42");
+    printf("[m1_guest] ALL CHECKS PASSED\n");
+    return 0;
+}

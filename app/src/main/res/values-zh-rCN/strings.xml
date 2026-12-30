@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Berry HAP Runtime</string>
+    <string name="default_space_name">默认空间</string>
+    <string name="install_hap">安装 .hap</string>
+    <string name="add_app_tile">添加应用</string>
+    <string name="empty_title">鸿蒙应用虚拟空间</string>
+    <string name="empty_body">点击下方按钮导入 .hap 安装包，安装后直接显示在虚拟空间桌面。未签名的包会自动在手机端完成签名。</string>
+    <string name="installing_hap">正在安装 %1$s…</string>
+    <string name="install_success">已安装 %1$s</string>
+    <string name="install_failed">安装失败：%1$s</string>
+    <string name="spaces_title">虚拟空间（多开）</string>
+    <string name="create_space">新建多开空间</string>
+    <string name="create_space_hint">空间名称（例如：工作空间）</string>
+    <string name="create_space_desc">只读系统底座以符号链接共享，应用数据彼此完全隔离。</string>
+    <string name="confirm">确定</string>
+    <string name="cancel">取消</string>
+    <string name="close">关闭</string>
+    <string name="settings_title">运行时设置</string>
+    <string name="gpu_backend">GPU 渲染后端</string>
+    <string name="runtime_binary">用户态运行时 (bhr)</string>
+    <string name="protocol_abi">显示桥接协议版本</string>
+    <string name="runtime_base_status">鸿蒙系统底座</string>
+    <string name="runtime_base_ready">已就绪</string>
+    <string name="runtime_base_missing">尚未导入</string>
+    <string name="import_runtime_base">导入鸿蒙 / OHOS 系统底座 (.zip / .tar.gz)</string>
+    <string name="importing_base">正在导入系统底座 %1$s…</string>
+    <string name="import_base_success">系统底座已就绪（解包 %1$d 文件，改写 %2$d 处 syscall）</string>
+    <string name="import_base_failed">底座导入失败：%1$s</string>
+    <string name="open_battery_settings">解除电池优化限制</string>
+    <string name="open_dev_settings">开发者选项（关闭子进程数限制）</string>
+    <string name="action_open">打开应用</string>
+    <string name="action_pin_shortcut">添加到手机桌面</string>
+    <string name="action_app_info">应用信息</string>
+    <string name="action_clear_data">清理应用数据</string>
+    <string name="action_uninstall">卸载应用</string>
+    <string name="shortcut_pinned">已请求添加桌面快捷方式</string>
+    <string name="data_cleared">已清理应用数据</string>
+    <string name="app_uninstalled">已卸载 %1$s</string>
+    <string name="status_idle">运行时休眠中 · %1$d 个应用</string>
+    <string name="status_ready">运行时热驻留 · %1$d 个应用</string>
+    <string name="session_starting">正在启动 %1$s…</string>
+    <string name="session_base_missing_title">尚未导入鸿蒙系统底座</string>
+    <string name="session_base_missing_body">用户态运行时（%1$s）与零拷贝显示桥接已就绪，但当前虚拟空间尚未导入鸿蒙 / OpenHarmony 系统运行库。点击返回回到虚拟空间桌面。</string>
+    <string name="back_to_space">返回虚拟空间</string>
+</resources>

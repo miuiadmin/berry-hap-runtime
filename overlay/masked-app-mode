@@ -1,0 +1,15 @@
+# App-First 虚拟空间模式下屏蔽的非必要系统守护进程（压低常驻进程数以规避 Android 32 子进程硬限）
+# 注意：绝不屏蔽 com.ohos.sceneboard（HarmonyOS 6/7 窗口会话宿主），由宿主 AppSessionActivity 隐藏托管。
+/system/etc/init/teecd.cfg
+/system/etc/init/tlogcat.cfg
+/system/etc/init/watchdog.cfg
+/system/etc/init/nearlink_service.cfg
+/system/etc/init/bluetooth_service.cfg
+/system/etc/init/locationhub.cfg
+/system/etc/init/msdp_device_status.cfg
+/system/etc/init/telephony.cfg
+/system/etc/init/call_manager.cfg
+/system/etc/init/sms_mms.cfg
+/system/etc/init/cellular_data.cfg
+/system/etc/init/wiseplay_drm.cfg
+/system/etc/init/oobe.cfg

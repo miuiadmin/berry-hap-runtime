@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Berry HAP Runtime</string>
+    <string name="default_space_name">Default Space</string>
+    <string name="install_hap">Install .hap</string>
+    <string name="add_app_tile">Add app</string>
+    <string name="empty_title">Your HarmonyOS Virtual Space</string>
+    <string name="empty_body">Import a .hap package to add it to this desktop. Unsigned packages are signed on your phone automatically.</string>
+    <string name="installing_hap">Installing %1$s…</string>
+    <string name="install_success">Installed %1$s</string>
+    <string name="install_failed">Install failed: %1$s</string>
+    <string name="spaces_title">Virtual Spaces</string>
+    <string name="create_space">New Cloned Space</string>
+    <string name="create_space_hint">Space name (e.g. Work)</string>
+    <string name="create_space_desc">Shares read-only runtime files with independent app data.</string>
+    <string name="confirm">Confirm</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+    <string name="settings_title">Runtime Settings</string>
+    <string name="gpu_backend">GPU backend</string>
+    <string name="runtime_binary">User-space runtime</string>
+    <string name="protocol_abi">Display protocol ABI</string>
+    <string name="runtime_base_status">HarmonyOS runtime base</string>
+    <string name="runtime_base_ready">Ready</string>
+    <string name="runtime_base_missing">Not imported yet</string>
+    <string name="import_runtime_base">Import Runtime Base (.zip / .tar.gz)</string>
+    <string name="importing_base">Importing runtime base %1$s…</string>
+    <string name="import_base_success">Runtime base ready (%1$d files, %2$d musl syscalls patched)</string>
+    <string name="import_base_failed">Base import failed: %1$s</string>
+    <string name="open_battery_settings">Lift Battery Limits</string>
+    <string name="open_dev_settings">Developer Options (Child Process Limit)</string>
+    <string name="action_open">Open App</string>
+    <string name="action_pin_shortcut">Add to Home Screen</string>
+    <string name="action_app_info">App Info</string>
+    <string name="action_clear_data">Clear App Data</string>
+    <string name="action_uninstall">Uninstall</string>
+    <string name="shortcut_pinned">Shortcut request sent</string>
+    <string name="data_cleared">App data cleared</string>
+    <string name="app_uninstalled">Uninstalled %1$s</string>
+    <string name="status_idle">Engine idle · %1$d apps</string>
+    <string name="status_ready">Engine warm · %1$d apps</string>
+    <string name="session_starting">Starting %1$s…</string>
+    <string name="session_base_missing_title">Runtime Base Required</string>
+    <string name="session_base_missing_body">The user-space runtime (%1$s) and display bridge are ready, but this space does not have a HarmonyOS / OpenHarmony system base imported yet. Press Back to return to the virtual space desktop.</string>
+    <string name="back_to_space">Back to Virtual Space</string>
+</resources>
