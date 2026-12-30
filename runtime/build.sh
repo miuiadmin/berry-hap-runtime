@@ -25,6 +25,7 @@ CXXFLAGS=(
   -fno-pic
   -fno-asynchronous-unwind-tables
   -mgeneral-regs-only
+  -mno-outline-atomics
   -O2
   -std=c++20
   -Wall -Wextra -Wno-unused-parameter -Wno-parentheses
