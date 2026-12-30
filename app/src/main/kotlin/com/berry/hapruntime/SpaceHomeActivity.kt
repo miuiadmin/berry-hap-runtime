@@ -23,9 +23,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -156,6 +159,7 @@ class SpaceHomeActivity : ComponentActivity() {
                         refreshSpaceState()
                         Toast.makeText(this, getString(R.string.engine_stopped), Toast.LENGTH_SHORT).show()
                     },
+                    onLoadDiagnostics = { RuntimeManager.readDiagnosticsReport(this, currentSpaceId) },
                 )
             }
         }
@@ -273,11 +277,13 @@ private fun VirtualSpaceDesktop(
     onOpenDevSettings: () -> Unit,
     onImportRuntimeBase: () -> Unit,
     onStopWarmEngine: () -> Unit,
+    onLoadDiagnostics: () -> String,
 ) {
     val currentSpace = spaces.firstOrNull { it.id == currentSpaceId }
     var showSpaceDialog by remember { mutableStateOf(false) }
     var showCreateSpaceDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var diagnosticsText by remember { mutableStateOf<String?>(null) }
     var selectedAppForMenu by remember { mutableStateOf<InstalledHapRecord?>(null) }
     var infoApp by remember { mutableStateOf<InstalledHapRecord?>(null) }
 
@@ -668,6 +674,14 @@ private fun VirtualSpaceDesktop(
                         ) { Text(stringResource(R.string.stop_warm_engine)) }
                     }
                     OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            diagnosticsText = onLoadDiagnostics()
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.view_runtime_logs)) }
+                    OutlinedButton(
                         onClick = onOpenBatterySettings,
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -681,6 +695,30 @@ private fun VirtualSpaceDesktop(
             },
             confirmButton = {
                 TextButton(onClick = { showSettingsDialog = false }) { Text(stringResource(R.string.close)) }
+            },
+        )
+    }
+
+    diagnosticsText?.let { report ->
+        AlertDialog(
+            onDismissRequest = { diagnosticsText = null },
+            title = { Text(stringResource(R.string.runtime_logs_title)) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = report,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { diagnosticsText = null }) { Text(stringResource(R.string.close)) }
             },
         )
     }

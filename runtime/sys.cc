@@ -181,6 +181,69 @@ static i64 do_execve(const char* guest_path, char* const* argv, char* const* env
     return raw_sc(N_execve, (u64)self_exe, (u64)new_av, (u64)envp);
 }
 
+static u64 fnv1a64(const char* s, int len) {
+    u64 h = 14695981039346656037ull;
+    for (int i = 0; i < len; i++) {
+        h ^= (u8)s[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void hex_u32(char* out, u32 v) {
+    static const char kHex[] = "0123456789abcdef";
+    for (int i = 7; i >= 0; i--) { out[i] = kHex[v & 0xf]; v >>= 4; }
+}
+
+struct UnixAddrBuf { u16 family; char path[108]; };
+
+// 按当前虚拟空间根目录哈希隔离路径 Unix 套接字（"\0bhr_<space8>:" + 规范路径或路径哈希），
+// 既支持多开空间零串扰、超长路径永不 ENAMETOOLONG，也同时支持 SOCK_STREAM 与 SOCK_DGRAM (hilogInput)。
+static u64 rewrite_unix_addr(const u16* sa, u64 alen, UnixAddrBuf& out, const char*& orig_guest_path) {
+    orig_guest_path = nullptr;
+    if (!sa || alen <= 3 || *sa != 1 /* AF_UNIX */) return 0;
+    const char* src = ((const char*)sa) + 2;
+    if (src[0] != '/') return 0;
+    orig_guest_path = src;
+
+    char hp[600], gp[600];
+    const char* norm = src;
+    if (translate_path(-100, src, hp, sizeof(hp), gp, sizeof(gp)) >= 0 && gp[0] == '/') norm = gp;
+    int nl = (int)strlen(norm);
+
+    u64 rh = fnv1a64(g_root, g_root_len);
+    out.family = 1;
+    out.path[0] = '\0';
+    memcpy(out.path + 1, "bhr_", 4);
+    hex_u32(out.path + 5, (u32)(rh ^ (rh >> 32)));
+    out.path[13] = ':';
+    int p = 14;
+    if (nl <= 90) {
+        memcpy(out.path + p, norm, (u64)nl);
+        p += nl;
+    } else {
+        u64 ph = fnv1a64(norm, nl);
+        out.path[p++] = '#';
+        hex_u32(out.path + p, (u32)(ph >> 32)); p += 8;
+        hex_u32(out.path + p, (u32)ph);         p += 8;
+    }
+    return (u64)(2 + p);
+}
+
+static void touch_unix_socket_marker(const char* guest_path) {
+    char hp[600], gp[600];
+    if (translate_path(-100, guest_path, hp, sizeof(hp), gp, sizeof(gp)) < 0) return;
+    for (int i = g_root_len + 1; hp[i]; i++) {
+        if (hp[i] == '/') {
+            hp[i] = '\0';
+            raw_sc(N_mkdirat, (u64)-100, (u64)hp, 0755);
+            hp[i] = '/';
+        }
+    }
+    i64 fd = raw_sc(N_openat, (u64)-100, (u64)hp, 01 | 0100 | 02000000 /* O_WRONLY|O_CREAT|O_CLOEXEC */, 0666);
+    if (fd >= 0) raw_sc(N_close, (u64)fd);
+}
+
 extern "C" i64 rt_sys(u64* x) {
     u64 nr = x[8];
     switch (nr) {
@@ -487,20 +550,24 @@ extern "C" i64 rt_sys(u64* x) {
             return raw_sc(N_prctl, x[0], x[1], x[2], x[3], x[4]);
         case N_bind:
         case N_connect: {
-            auto* sa = (const u16*)x[1];
-            if (sa && x[2] > 3 && *sa == 1 /* AF_UNIX */ && ((const char*)sa)[2] == '/') {
-                // 将路径 Unix 套接字重写为抽象名 "\0bhr_u:<guest_path>"
-                struct { u16 family; char path[108]; } a{};
-                a.family = 1;
-                const char* src = ((const char*)sa) + 2;
-                int sl = (int)strlen(src);
-                if (sl > 98) sl = 98;
-                a.path[0] = '\0';
-                memcpy(a.path + 1, "bhr_u:", 6);
-                memcpy(a.path + 7, src, (u64)sl);
-                return raw_sc(nr, x[0], (u64)&a, (u64)(2 + 7 + sl));
+            UnixAddrBuf a{};
+            const char* gp = nullptr;
+            u64 new_len = rewrite_unix_addr((const u16*)x[1], x[2], a, gp);
+            if (new_len) {
+                i64 r = raw_sc(nr, x[0], (u64)&a, new_len);
+                if (r == 0 && nr == N_bind && gp) touch_unix_socket_marker(gp);
+                return r;
             }
             return raw_sc(nr, x[0], x[1], x[2]);
+        }
+        case N_sendto: {
+            UnixAddrBuf a{};
+            const char* gp = nullptr;
+            u64 new_len = rewrite_unix_addr((const u16*)x[4], x[5], a, gp);
+            if (new_len) {
+                return raw_sc(N_sendto, x[0], x[1], x[2], x[3], (u64)&a, new_len);
+            }
+            return raw_sc(N_sendto, x[0], x[1], x[2], x[3], x[4], x[5]);
         }
         case N_getsockopt: {
             i64 r = raw_sc(N_getsockopt, x[0], x[1], x[2], x[3], x[4]);

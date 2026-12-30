@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -151,7 +153,27 @@ int main(int argc, char** argv) {
     CHECK(setuid(0) == 0 && setgid(0) == 0, "restore uid/gid 0");
     close(sv[0]);
     close(sv[1]);
-    printf("[m1_guest] /dev/ashmem, selinux, input, kmsg, appspawn, SO_PEERCRED, /proc/status & SCM_CREDENTIALS OK\n");
+
+    // 4f. 超长路径 AF_UNIX SOCK_DGRAM (模拟鸿蒙 /dev/unix/socket/hilogInput) bind + stat marker + sendto/recv 验证
+    int ds = socket(AF_UNIX, SOCK_DGRAM, 0);
+    int dc = socket(AF_UNIX, SOCK_DGRAM, 0);
+    CHECK(ds >= 0 && dc >= 0, "socket AF_UNIX DGRAM");
+    struct sockaddr_un uaddr = {0};
+    uaddr.sun_family = AF_UNIX;
+    const char* long_sock = "/dev/unix/socket/very_long_harmonyos_service_socket_name_exceeding_ninety_five_characters_hilogInput";
+    strncpy(uaddr.sun_path, long_sock, sizeof(uaddr.sun_path) - 1);
+    socklen_t ulen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(uaddr.sun_path) + 1);
+    CHECK(bind(ds, (struct sockaddr*)&uaddr, ulen) == 0, "bind long AF_UNIX socket");
+    struct stat ust;
+    CHECK(stat(long_sock, &ust) == 0, "stat marker created for init wait");
+    const char* dmsg = "hilog-dgram-ok";
+    CHECK(sendto(dc, dmsg, strlen(dmsg), 0, (struct sockaddr*)&uaddr, ulen) == (ssize_t)strlen(dmsg), "sendto long AF_UNIX");
+    char drx[32] = {0};
+    CHECK(recv(ds, drx, sizeof(drx) - 1, 0) == (ssize_t)strlen(dmsg) && strcmp(drx, dmsg) == 0, "recv long AF_UNIX dgram");
+    close(ds);
+    close(dc);
+
+    printf("[m1_guest] ashmem, selinux, input, kmsg, appspawn, SO_PEERCRED, /proc/status, SCM_CREDENTIALS & long AF_UNIX OK\n");
 
     // 5. execve 重入验证
     pid_t pid = fork();

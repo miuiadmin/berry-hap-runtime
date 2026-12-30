@@ -30,6 +30,8 @@
     <string name="host_page_size">宿主内核页大小</string>
     <string name="stop_warm_engine">停止后台热驻留引擎（释放内存）</string>
     <string name="engine_stopped">已停止后台运行时引擎</string>
+    <string name="view_runtime_logs">查看运行日志与诊断</string>
+    <string name="runtime_logs_title">运行时诊断与日志</string>
     <string name="open_battery_settings">解除电池优化限制</string>
     <string name="open_dev_settings">开发者选项（关闭子进程数限制）</string>
     <string name="action_open">打开应用</string>

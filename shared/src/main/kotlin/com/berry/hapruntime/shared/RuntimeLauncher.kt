@@ -44,7 +44,22 @@ object RuntimeLauncher {
 
     /** 构造在空间内通过 bm 安装已签好 .hap 的命令。 */
     fun bmInstallCommand(bhrExecutable: String, spaceRoot: String, guestHapPath: String): List<String> =
-        listOf(bhrExecutable, spaceRoot, "/system/bin/bm", "bm", "install", "-r", "-p", guestHapPath)
+        bmInstallMultiCommand(bhrExecutable, spaceRoot, listOf(guestHapPath))
+
+    /** 构造多模块（.app 拆出的 entry.hap + shared.hsp）原子安装 `bm install -r -p ...` 命令。 */
+    fun bmInstallMultiCommand(bhrExecutable: String, spaceRoot: String, guestModulePaths: List<String>): List<String> =
+        buildList {
+            add(bhrExecutable)
+            add(spaceRoot)
+            add("/system/bin/bm")
+            add("bm")
+            add("install")
+            add("-r")
+            for (p in guestModulePaths) {
+                add("-p")
+                add(p)
+            }
+        }
 
     /** 构造直接全屏启动指定 .hap 主 Ability 的命令。 */
     fun aaStartCommand(bhrExecutable: String, spaceRoot: String, bundleName: String, mainAbility: String): List<String> =

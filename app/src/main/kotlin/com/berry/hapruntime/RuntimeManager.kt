@@ -279,9 +279,86 @@ object RuntimeManager {
             if (secDir.isDirectory) {
                 HapSigner.ensureTrusted(secDir, HapSigner.loadOrCreateKeys(keysDir))
             }
+            // 若空间内已有真实鸿蒙 /system/bin/bm 且无头系统正在运行，自动执行 bm install -r 并按错误码自愈重试
+            tryInstallIntoRunningBase(context, spaceId, prepared, tmpRaw, stagingDir, keysDir, lang)
             return st.cacheInstalledApp(spaceId, prepared.primaryMeta)
         } finally {
             tmpRaw.delete()
+        }
+    }
+
+    /** 在真实鸿蒙底座已就绪时自动通过 bm install -r -p 同步安装所有子模块（含 9568404 权限与签名失败自动重试）。 */
+    private fun tryInstallIntoRunningBase(
+        context: Context,
+        spaceId: String,
+        prepared: AppPackageBundle.PreparedPackage,
+        rawInput: File,
+        stagingDir: File,
+        keysDir: File,
+        lang: String,
+    ) {
+        val exe = NativeBridge.runtimeExecutable(context)
+        val rootDir = File(store(context).spaceDir(spaceId), "root")
+        if (!exe.isFile || !File(rootDir, "system/bin/bm").isFile || !isDaemonAlive(spaceId)) return
+
+        fun runBm(moduleFiles: List<File>): RuntimeLauncher.InstallOutcome {
+            val guestDir = File(rootDir, "data/local/tmp/bhr-install").apply { mkdirs() }
+            val guestPaths = moduleFiles.map { src ->
+                val dst = File(guestDir, src.name)
+                src.copyTo(dst, overwrite = true)
+                "/data/local/tmp/bhr-install/${src.name}"
+            }
+            return try {
+                val proc = ProcessBuilder(
+                    RuntimeLauncher.bmInstallMultiCommand(exe.absolutePath, rootDir.absolutePath, guestPaths),
+                ).redirectErrorStream(true).start()
+                val out = proc.inputStream.bufferedReader().readText()
+                proc.waitFor()
+                RuntimeLauncher.classifyBmInstallOutput(out)
+            } catch (_: Throwable) {
+                RuntimeLauncher.InstallOutcome.FAILED
+            } finally {
+                guestDir.deleteRecursively()
+            }
+        }
+
+        when (runBm(prepared.signedModuleFiles)) {
+            RuntimeLauncher.InstallOutcome.PROFILE_DIR_PERMISSION -> {
+                // 9568404：补齐 profiles 目录 0755 权限后重试一次
+                File(rootDir, "data/app/el1/bundle/public").apply { mkdirs(); setReadable(true, false); setExecutable(true, false) }
+                File(rootDir, "data/service/el1/public/profiles").apply { mkdirs(); setReadable(true, false); setExecutable(true, false) }
+                runBm(prepared.signedModuleFiles)
+            }
+            RuntimeLauncher.InstallOutcome.NEEDS_RESIGN -> {
+                // 底座不认原签名：用本机已注入 CA 的密钥强制重签全部模块后重试
+                val resigned = AppPackageBundle.preparePackage(rawInput, stagingDir, keysDir, lang, forceResign = true)
+                runBm(resigned.signedModuleFiles)
+            }
+            else -> Unit
+        }
+    }
+
+    /** 汇总本机诊断信息与 `<space>/run/kmsg` 末尾 80 行，供设置内「查看运行日志」弹窗展示。 */
+    fun readDiagnosticsReport(context: Context, spaceId: String): String {
+        val dir = store(context).spaceDir(spaceId)
+        val arena = File(dir, "run/arena.shm")
+        val kmsg = File(dir, "run/kmsg")
+        val gpu = if (NativeBridge.loaded) NativeBridge.nativeProbeGpuBackend() else "unavailable"
+        val abi = if (NativeBridge.loaded) NativeBridge.nativeProtocolVersion() else 0
+        val tail = if (kmsg.isFile) {
+            runCatching { kmsg.readLines().takeLast(80).joinToString("\n") }.getOrDefault("")
+        } else {
+            ""
+        }
+        return buildString {
+            append("Space: ").append(spaceId).append('\n')
+            append("PageSize: ").append(hostPageSizeBytes() / 1024).append(" KB | GPU: ").append(gpu)
+                .append(" | ABI: v").append(abi).append('\n')
+            append("Daemon: ").append(if (isDaemonAlive(spaceId)) "warm" else "idle")
+                .append(" | Base: ").append(if (hasRuntimeBase(context, spaceId)) "ready" else "missing")
+                .append(" | Arena: ").append(if (arena.isFile) "${arena.length() / (1024 * 1024)} MB" else "none")
+                .append("\n--- run/kmsg ---\n")
+            append(if (tail.isBlank()) "(no kmsg output yet)" else tail)
         }
     }
 

@@ -90,4 +90,32 @@ class M8PackageBundleTests {
         NetworkConfigSync.syncResolvAndHosts(root, emptyList())
         assertTrue(File(root, "system/etc/resolv.conf").readText().contains("nameserver 223.5.5.5"))
     }
+
+    @Test
+    fun bmInstallMultiCommandAndRetryClassification() {
+        val cmd = RuntimeLauncher.bmInstallMultiCommand(
+            "/lib/libbhr_exec.so",
+            "/spaces/default/root",
+            listOf("/data/local/tmp/bhr/entry.hap", "/data/local/tmp/bhr/common.hsp"),
+        )
+        assertEquals(
+            listOf(
+                "/lib/libbhr_exec.so", "/spaces/default/root", "/system/bin/bm", "bm", "install", "-r",
+                "-p", "/data/local/tmp/bhr/entry.hap", "-p", "/data/local/tmp/bhr/common.hsp",
+            ),
+            cmd,
+        )
+        assertEquals(
+            RuntimeLauncher.InstallOutcome.PROFILE_DIR_PERMISSION,
+            RuntimeLauncher.classifyBmInstallOutput("error: failed to install bundle. code:9568404"),
+        )
+        assertEquals(
+            RuntimeLauncher.InstallOutcome.NEEDS_RESIGN,
+            RuntimeLauncher.classifyBmInstallOutput("error: failed to verify signature of hap"),
+        )
+        assertEquals(
+            RuntimeLauncher.InstallOutcome.OK,
+            RuntimeLauncher.classifyBmInstallOutput("install bundle successfully."),
+        )
+    }
 }
