@@ -36,3 +36,9 @@ sysroot/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Signing keys are never committed (private backup: miuiadmin/berry-android-signing)
+keystore/
+*.p12
+*.jks
+*.keystore

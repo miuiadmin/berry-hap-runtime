@@ -6,6 +6,20 @@ plugins {
     kotlin("plugin.compose")
 }
 
+// Private Berry Android release key (backup: private repo miuiadmin/berry-android-signing).
+val releaseKeystore: File? = run {
+    val home = System.getProperty("user.home") ?: ""
+    listOfNotNull(
+        System.getenv("BERRY_KEYSTORE"),
+        System.getenv("BERRY_KEYSTORE_PATH"),
+        if (home.isNotBlank()) File(home, ".berry-keys/berry-android/berry-release.p12").absolutePath else null,
+    ).map { File(it.replaceFirst(Regex("^~"), home)) }.firstOrNull { it.isFile }
+}
+val releaseStorePassword: String? = System.getenv("BERRY_KEYSTORE_PASSWORD")
+    ?: releaseKeystore?.parentFile?.let { File(it, "password.txt") }?.takeIf { it.isFile }?.readText()?.trim()
+val releaseKeyAlias: String = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
+val releaseKeyPassword: String? = System.getenv("BERRY_KEY_PASSWORD") ?: releaseStorePassword
+
 android {
     namespace = "com.berry.hapruntime"
     compileSdk = 36
@@ -23,25 +37,26 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            // Unified Berry Android release key (same as berry-ipa-runtime / berryos-android; see docs/signing.md in berryos-android).
-            storeFile = rootProject.file("keystore/berry-release.p12")
-            storeType = "PKCS12"
-            storePassword = System.getenv("BERRY_KEYSTORE_PASSWORD") ?: "berry-ipa-runtime"
-            keyAlias = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
-            keyPassword = System.getenv("BERRY_KEY_PASSWORD") ?: "berry-ipa-runtime"
-            enableV1Signing = true
-            enableV2Signing = true
+        if (releaseKeystore != null && releaseStorePassword != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storeType = "PKCS12"
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
         }
     }
 
     buildTypes {
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

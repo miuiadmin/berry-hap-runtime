@@ -87,4 +87,4 @@ We also thank [iDroid](https://github.com/tiann/iDroid) for pioneering the rootl
 
 ## 签名
 
-使用 Berry 统一 Android 发布密钥 `keystore/berry-release.p12`（别名 `berry-release`，证书 SHA-256 `1b994e58…368f`），debug 与 release 统一签名，详见 [docs/signing.md](docs/signing.md)。
+使用 Berry Android 私有统一发布密钥（别名 `berry-release`，证书 SHA-256 `45f23f2e…5a39`，密钥不随公开仓库分发，由私有仓库 `miuiadmin/berry-android-signing` 备份），debug 与 release 统一签名，详见 [docs/signing.md](docs/signing.md)。
