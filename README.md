@@ -84,3 +84,7 @@ AGPL-3.0. Third-party components remain under their own licenses.
 Berry HAP Runtime is deeply inspired by [Droidmony](https://github.com/NarYuki/Droidmony). Our sincere tribute and thanks go to its author and contributors for proving that HarmonyOS can run natively inside an ordinary Android app without root or a virtual machine.
 
 We also thank [iDroid](https://github.com/tiann/iDroid) for pioneering the rootless user-space runtime approach on Android, as well as the Mesa (Turnip / PanVK) and OpenHarmony communities.
+
+## 签名
+
+使用 Berry 统一 Android 发布密钥 `keystore/berry-release.p12`（别名 `berry-release`，证书 SHA-256 `1b994e58…368f`），debug 与 release 统一签名，详见 [docs/signing.md](docs/signing.md)。

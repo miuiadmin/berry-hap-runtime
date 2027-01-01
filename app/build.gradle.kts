@@ -22,6 +22,29 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            // Unified Berry Android release key (same as berry-ipa-runtime / berryos-android; see docs/signing.md in berryos-android).
+            storeFile = rootProject.file("keystore/berry-release.p12")
+            storeType = "PKCS12"
+            storePassword = System.getenv("BERRY_KEYSTORE_PASSWORD") ?: "berry-ipa-runtime"
+            keyAlias = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
+            keyPassword = System.getenv("BERRY_KEY_PASSWORD") ?: "berry-ipa-runtime"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("release")
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
